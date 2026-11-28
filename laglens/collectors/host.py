@@ -148,6 +148,51 @@ class HostCollector:
                 pass
         return route
 
+    def _check_route(self, now: float) -> None:
+        """Follow the default route: switching between Wi-Fi and a cable moves every probe to the new adapter.
+
+        Without it the collector kept reading the adapter it started on, so after a switch to a cable the
+        idle Wi-Fi adapter said "no carrier" and the detector held a ``link_down`` span for the rest of the
+        session (2026-11-27). No default route at all (between networks) keeps the old facts.
+        """
+        if not self.iface:
+            self.refresh_static()
+            return
+        try:
+            route = self.platform.default_route() or {}
+        except Exception:  # noqa: BLE001
+            return
+        if not route.get("iface"):
+            return
+        old = getattr(self.ctx, "route", None) or {}
+        keys = ("iface", "gateway", "gateway6", "lan_ip", "prefixlen")
+        if all(route.get(k) == old.get(k) for k in keys):
+            return
+        prev_iface = self.iface
+        prev_wifi = bool((self.state.host or {}).get("wifi"))
+        try:
+            self.ctx.route = dict(route)
+        except Exception:  # noqa: BLE001
+            return
+        self.refresh_static()
+        for key, addr, why in (("gw4", route.get("gateway"), "no IPv4 default route"),
+                               ("gw6", route.get("gateway6"), "no IPv6 default route")):
+            t = self.state.target(key)
+            if t is None or t.addr == addr:
+                continue
+            if addr:
+                self.state.set_target_state(key, addr=addr, enabled=True, reason=None)
+            else:
+                self.state.set_target_state(key, enabled=False, reason=why)
+        if route.get("iface") != prev_iface:
+            self._prev_stats, self._prev_t = None, None  # the counters of another adapter
+            wifi = bool((self.state.host or {}).get("wifi"))
+            kind = lambda w: "Wi-Fi" if w else "wired"  # noqa: E731
+            note = "network switched from %s (%s) to %s (%s)" % (prev_iface, kind(prev_wifi), route.get("iface"), kind(wifi))
+            log.info("host: %s", note)
+            self.state.raise_note("iface_change", t=now, severity=2, note=note, old=prev_iface, new=route.get("iface"),
+                                  wifi=wifi)
+
     def refresh_static(self) -> dict:
         """Merge the static facts (os, hostname, iface, speed, gateway, ...) into ``state.host``."""
         plat = self.platform
@@ -192,9 +237,9 @@ class HostCollector:
         """One 1 Hz iteration; returns the ``host.jsonl`` row that was written."""
         now = self._clock() if now is None else now
         mono = self._mono()
-        if not self.iface and (self._route_at is None or mono - self._route_at >= LINK_INTERVAL_S):
+        if self._route_at is None or mono - self._route_at >= LINK_INTERVAL_S:
             self._route_at = mono
-            self.refresh_static()
+            self._check_route(now)
         iface_row = self._iface_step(now, mono)
         host_row = self._host_step(now, mono, iface_row)
         self.last_iface_row = iface_row

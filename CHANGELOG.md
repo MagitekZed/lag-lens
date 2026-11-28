@@ -3,6 +3,20 @@
 All notable changes to Lag Lens are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/) and versions follow SemVer.
 
+## [1.0.26] - 2026-11-27
+
+### Fixed
+- Switching this computer between Wi-Fi and a cable mid-session broke the session: the host collector kept
+  reading the adapter it started on, so after a switch to a cable the idle Wi-Fi adapter reported no carrier,
+  the detector held its `link_down` span open and no episode was counted for the rest of the session (the
+  IPv6 gateway, scoped to the old adapter, failed too). Now:
+  - the host collector re-reads the default route every 10 s and follows a switch: host facts (adapter,
+    Wi-Fi or not, LAN address), the gateway targets (`gw6` gets the new scope) and the counter baseline
+    move to the new adapter, and an `iface_change` note records it ("network switched from en0 (Wi-Fi) to
+    en7 (wired)"); an episode at the switch is "this computer's network link";
+  - the Wi-Fi collector turns on and off with the adapter instead of deciding once at start;
+  - `link_down` never opens or stays open while the gateway or an internet target is answering.
+
 ## [1.0.25] - 2026-10-22
 
 ### Changed

@@ -855,6 +855,8 @@ class Detector:
         row = self.state.latest("iface") or {}
         carrier = row.get("carrier")
         now = self.state.now()
+        if carrier is False and self._answering(edge):
+            carrier = True  # replies arrive: this computer is online (a stale row, or another adapter's)
         key = (-1, "link_down")
         ev = self._open.get(key)
         if carrier is False:
@@ -874,6 +876,14 @@ class Detector:
                 self._close_event(key, up + LINK_SETTLE_S)
                 if self._link_spans:
                     self._link_spans[-1][1] = up + LINK_SETTLE_S
+
+    def _answering(self, edge: float) -> bool:
+        """Whether the gateway or an internet target answered in the last 3 s."""
+        for t in self.state.targets_list():
+            if t.enabled and t.kind == "icmp" and t.role in ("gateway", "anycast"):
+                if any(s.received for s in self.state.raw_window(t.id, edge - 3.0, edge)):
+                    return True
+        return False
 
     def _in_link_down(self, t: float) -> bool:
         return any(t0 is not None and t0 <= t and (t1 is None or t <= t1) for t0, t1 in self._link_spans[-20:])

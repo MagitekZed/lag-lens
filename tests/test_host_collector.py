@@ -12,7 +12,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from laglens.collectors.host import HostCollector  # noqa: E402
 from laglens.platform.base import Platform  # noqa: E402
-from laglens.state import State  # noqa: E402
+from laglens.state import State, Target  # noqa: E402
 
 
 class FakeClock:
@@ -125,6 +125,32 @@ class StaticFactsTests(unittest.TestCase):
         self.assertEqual(h["link_up_mbps"], 25)
         self.assertEqual(h["hostname"], "bazzite")
         self.assertEqual(ctx.state.collector("host")["status"], "ok")
+
+    def test_follows_a_switch_to_another_adapter(self):
+        # Wi-Fi <-> cable mid-session: the facts, the gateway targets and the counters move to the new adapter
+        ctx, clk, hc = make()
+        ctx.state.add_target(Target(id=-1, key="gw6", role="gateway", addr="fe80::1%enp3s0", family=6, kind="icmp",
+                                    label="gw6", rate_hz=4.0))
+        hc.step()
+        clk.tick(11)
+        ctx.platform.route = {"gateway": "10.0.0.1", "iface": "wlp2s0", "gateway6": "fe80::1%wlp2s0", "iface6": "wlp2s0",
+                              "lan_ip": "10.0.0.51", "prefixlen": 24}
+        ctx.platform.link = dict(ctx.platform.link, wireless=True, speed=None)
+        hc.step()
+        h = ctx.state.host
+        self.assertEqual((h["iface"], h["wifi"], h["lan_ip"]), ("wlp2s0", True, "10.0.0.51"))
+        self.assertEqual(ctx.route["iface"], "wlp2s0")
+        self.assertEqual(hc.iface, "wlp2s0")
+        self.assertEqual(ctx.state.target("gw6").addr, "fe80::1%wlp2s0")
+        notes = [n for n in ctx.state.drain_notes() if n["type"] == "iface_change"]
+        self.assertEqual(len(notes), 1)
+        self.assertIn("from enp3s0 (wired) to wlp2s0 (Wi-Fi)", notes[0]["note"])
+        # between networks (no default route at all) the last adapter is kept
+        clk.tick(11)
+        ctx.platform.route = {"gateway": None, "iface": None, "gateway6": None, "iface6": None, "lan_ip": None, "prefixlen": None}
+        hc.step()
+        self.assertEqual(ctx.state.host["iface"], "wlp2s0")
+        self.assertEqual([n for n in ctx.state.drain_notes() if n["type"] == "iface_change"], [])
 
     def test_no_route_degraded(self):
         ctx = Ctx()

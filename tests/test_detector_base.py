@@ -586,8 +586,13 @@ class LinkDownTests(DetectorBase):
             return not (down_from <= t < up_at + 5)
 
         for t0, t1 in ((T0, down_from), (down_from, up_at + 5), (up_at + 5, up_at + 60)):
-            feed(s, self.det.step, t0, t1, keys=["gw4", "inet4_cf", "inet4_g"] if up(t0) else [], per_second=per)
-        self.assertEqual([e.id for e in s.episodes()], [])
+            feed(s, self.det.step, t0, t1, keys=["gw4", "inet4_cf", "inet4_g"],
+                 lost=None if up(t0) else (lambda k, t: True), per_second=per)
+        # at most the one that opened before the 10 s link poll saw the cable go, and that one is this computer's
+        eps = s.episodes()
+        self.assertLessEqual(len(eps), 1)
+        self.assertTrue(all(e.cls == "probe_link" for e in eps), [(e.id, e.cls) for e in eps])
+        self.assertTrue(all(e.t0 < T0 + 70 for e in eps))
         links = s.events("link_down")
         self.assertEqual(len(links), 1)
         ev = links[0]
@@ -599,6 +604,15 @@ class LinkDownTests(DetectorBase):
         from laglens.engine import verdict
         lines = verdict.persistent_findings(s.ctx, [], s.state.now())
         self.assertTrue(any("own network link was down 1 time (4 m" in line for line in lines), lines)
+
+    def test_replies_mean_the_link_is_up(self):
+        # the carrier row belongs to an adapter that is no longer in use (switched to a cable): pings still
+        # answer, so no link_down and episodes are counted as usual (2026-11-27: a span held all session)
+        s = self.s
+        feed(s, self.det.step, T0, T0 + 120, keys=["gw4", "inet4_cf", "inet4_g"],
+             per_second=lambda t: s.state.set_latest("iface", {"carrier": False}) if t >= T0 + 60 else None)
+        self.assertEqual(s.events("link_down"), [])
+        self.assertFalse(self.det.link_down())
 
     def test_an_episode_touching_the_outage_is_this_computers_link(self):
         from laglens.engine import classify as classifymod

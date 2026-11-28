@@ -82,17 +82,29 @@ class WifiCollector:
         except Exception:  # noqa: BLE001
             return False
 
-    def start(self) -> None:
+    def _wanted(self) -> bool:
+        """Whether to sample now (the default route can move between Wi-Fi and a cable mid-session)."""
         forced = (self.cfg.get("wifi") or {}).get("enabled", "auto") is True
         wireless = self._is_wireless()
         if not self.iface:
-            self.state.set_collector(self.name, "disabled", reason="no default route: is the network up?")
-            return
-        if not wireless and not forced:
-            self.state.set_collector(self.name, "disabled", reason="wired interface")
-            return
-        self.enabled = True
-        self.state.set_collector(self.name, "ok", iface=self.iface, interval_s=self.interval_s)
+            reason = "no default route: is the network up?"
+        elif not wireless and not forced:
+            reason = "wired interface"
+        else:
+            if not self.enabled:
+                self.enabled = True
+                self._rssi_hist.clear()  # readings from before a stretch on a cable are no reference
+                self._prev_bssid = None
+                self.state.set_collector(self.name, "ok", iface=self.iface, interval_s=self.interval_s)
+            return True
+        entry = self.state.collector(self.name) or {}
+        if self.enabled or entry.get("reason") != reason:
+            self.enabled = False
+            self.state.set_collector(self.name, "disabled", reason=reason)
+        return False
+
+    def start(self) -> None:
+        self._wanted()
         self.thread = start_thread(self.name, self._loop, self.state)
 
     def stop(self, timeout: float = 2.0) -> None:
@@ -109,6 +121,8 @@ class WifiCollector:
     # ------------------------------------------------------------------ step
     def step(self, now: Optional[float] = None) -> Optional[Dict[str, Any]]:
         """Take one reading, publish it and raise drop/roam notes. Returns the row."""
+        if not self._wanted():
+            return None
         now = self._clock() if now is None else now
         t0 = self._mono()
         try:

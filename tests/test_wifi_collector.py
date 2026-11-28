@@ -64,9 +64,25 @@ class WifiTests(unittest.TestCase):
         ctx, _, wc = make(wireless=False)
         wc.start()
         self.assertFalse(wc.enabled)
-        self.assertIsNone(wc.thread)
         self.assertEqual(ctx.state.collector("wifi"), {"status": "disabled", "reason": "wired interface", "since": ctx.state.collector("wifi")["since"]})
-        wc.stop()
+        self.assertEqual(ctx.platform.calls, 0)
+        ctx.state.stop_event.set()
+        wc.stop(3.0)
+
+    def test_follows_the_adapter(self):
+        # the default route moves between a cable and Wi-Fi mid-session
+        ctx, clk, wc = make(wireless=False)
+        self.assertIsNone(wc.step())
+        self.assertEqual(ctx.state.collector("wifi")["reason"], "wired interface")
+        ctx.platform.wireless = True
+        self.assertIsNotNone(wc.step())
+        self.assertTrue(wc.enabled)
+        self.assertEqual(ctx.state.collector("wifi")["status"], "ok")
+        ctx.platform.wireless = False
+        self.assertIsNone(wc.step())
+        self.assertFalse(wc.enabled)
+        self.assertEqual(ctx.state.collector("wifi")["reason"], "wired interface")
+        self.assertEqual(ctx.platform.calls, 1)
 
     def test_forced_on_wired(self):
         ctx, _, wc = make(wireless=False, cfg={"wifi": {"enabled": True, "interval_s": 5}})

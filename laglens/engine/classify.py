@@ -58,7 +58,7 @@ INTERNET_KEYS = ("inet4_cf", "inet4_g", "inet6_cf", "inet6_g")
 HOP_ROLES = ("isp_hop", "mid_hop")
 #: Event types that exonerate the host (SPEC §7.3).
 HOST_TAG_TYPES = ("host_stall", "monitor_gap", "wifi_drop", "wifi_roam", "iface_errors", "link_flap", "link_down",
-                  "self_load", "vpn_route", "clock_jump")
+                  "iface_change", "self_load", "vpn_route", "clock_jump")
 #: Types whose overlap is measured as a share of the episode (the others count when they touch it).
 HOST_COVER_TYPES = ("host_stall", "monitor_gap")
 SYMPTOM_TYPES = ("latency_spike", "loss_burst", "late_burst", "jitter", "probe_error", "dns_slow", "dns_fail",
@@ -718,7 +718,7 @@ def extract_features(ep: Episode, ctx: Any, now: Optional[float] = None) -> Feat
                 tags.append(e.type)
             if e.type in ("wifi_drop", "wifi_roam"):
                 f.wifi_event = True
-            if e.type in ("link_flap", "iface_errors", "link_down"):
+            if e.type in ("link_flap", "iface_errors", "link_down", "iface_change"):
                 f.link_event = True
             if e.type == "link_down":
                 f.link_down = True
