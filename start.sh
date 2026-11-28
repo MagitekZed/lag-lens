@@ -21,7 +21,11 @@
 
 set -u
 
-cd "$(dirname "${BASH_SOURCE[0]}")" || exit 1
+# the script's own folder without the external dirname: with no usable PATH the script must still get as far
+# as the "needs Python" message
+here="${BASH_SOURCE[0]%/*}"
+[ "$here" = "${BASH_SOURCE[0]}" ] && here="."
+cd "${here:-/}" || exit 1
 
 # ---------------------------------------------------------------------------
 # Python discovery

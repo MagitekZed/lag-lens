@@ -16,6 +16,8 @@ All notable changes to Lag Lens are recorded here. The format follows
     en7 (wired)"); an episode at the switch is "this computer's network link";
   - the Wi-Fi collector turns on and off with the adapter instead of deciding once at start;
   - `link_down` never opens or stays open while the gateway or an internet target is answering.
+- `start.sh` found its own folder with the external `dirname`; with no usable PATH a newer bash then stopped
+  at `cd ""` before printing the "needs Python 3.9" message. It now uses bash's own string handling.
 
 ## [1.0.25] - 2026-10-22
 
