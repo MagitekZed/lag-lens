@@ -16,7 +16,8 @@
   ``traceroute -n -q1 -w1 -m N`` (``mtr -n -r -c1`` as a last resort).
 * **roles**: ``gw`` (TTL 1; must equal the default gateway, else a
   ``path_anomaly`` note), ``isp_hop`` (first hop past the gateway outside
-  the LAN prefix, any address incl. 10.60.x.x), ``mid_hop`` (first public hop
+  the LAN prefix, any address incl. 10.60.x.x; an ISP gateway in router mode
+  behind your own router — double NAT — is skipped, see ``home_nets``), ``mid_hop`` (first public hop
   after ``isp_hop`` whose median RTT is ≥ 5 ms above it and that answers
   direct echo ≥ 3/5; else the first public hop answering direct echo; else
   none). A role hop that answers ≥ 3 of 5 direct echoes becomes a continuously
@@ -85,6 +86,10 @@ MAX_MID_CANDIDATES = 6
 RDNS_JOIN_S = 2.0
 SWEEP_MIN_INTERVAL_S = 60.0
 ROUTE_POLL_S = 60.0
+#: An ISP gateway in router mode hands your router a /24 like 10.0.0.0/24; an IPv6 hop that shares the
+#: first 56 bits with this computer's own address sits inside the home's delegated prefix.
+HOME_V4_PLEN = 24
+HOME_V6_PLEN = 56
 ISP_SILENT_S = 300.0
 ENGINE_WAIT_S = 15.0
 HISTORY_KEEP = 20
@@ -166,6 +171,48 @@ def _is_link_local(ip: Optional[str]) -> bool:
         return bool(ipaddress.ip_address(ip.split("%")[0]).is_link_local)
     except ValueError:
         return False
+
+
+def _source_addr(family: int, dst: str) -> Optional[str]:
+    """This computer's source address toward ``dst`` (connecting a UDP socket sends nothing)."""
+    try:
+        s = socket.socket(socket.AF_INET6 if family == 6 else socket.AF_INET, socket.SOCK_DGRAM)
+        try:
+            s.connect((dst, 9))
+            return s.getsockname()[0]
+        finally:
+            s.close()
+    except OSError:
+        return None
+
+
+def home_nets(family: int, gateway_host: Optional[str] = None, router_wan_ip: Optional[str] = None,
+              own_v6: Optional[str] = None) -> List[Any]:
+    """Networks that are still inside the home although they sit past your own router.
+
+    With the ISP gateway in router mode (an Xfinity gateway that cannot be bridged, e.g. with
+    Xfinity's extenders) the path runs router → ISP gateway (10.0.0.1) → ISP. That second hop is
+    the gateway's LAN side, not the ISP's network, so it must not become ``isp_hop``. IPv4: the
+    gateway's admin address (``docsis.url``) and the /24 of your router's WAN address when it is
+    private (from UPnP). IPv6: the /56 of this computer's own global address (the home's prefix).
+    """
+    out: List[Any] = []
+    if family == 4:
+        for ip, plen in ((gateway_host, 32), (router_wan_ip, HOME_V4_PLEN)):
+            try:
+                a = ipaddress.ip_address((ip or "").split("%")[0])
+            except ValueError:
+                continue
+            if a.version == 4 and a.is_private and not a.is_loopback:
+                out.append(ipaddress.ip_network("%s/%d" % (a, plen), strict=False))
+    else:
+        try:
+            a = ipaddress.ip_address((own_v6 or "").split("%")[0])
+        except ValueError:
+            return out
+        if a.version == 6 and a.is_global:
+            out.append(ipaddress.ip_network("%s/%d" % (a, HOME_V6_PLEN), strict=False))
+    return out
 
 
 def _same_ip(a: Optional[str], b: Optional[str]) -> bool:
@@ -734,6 +781,7 @@ def assign_roles(
     echo_check: Callable[[str], Optional[int]],
     max_mid_candidates: int = MAX_MID_CANDIDATES,
     prefer_mid: Optional[str] = None,
+    home: Sequence[Any] = (),
 ) -> RoleResult:
     """Assign ``gw`` / ``isp_hop`` / ``mid_hop`` (v4) or ``gw6`` / ``isp_hop6`` (v6) per SPEC §5.3.
 
@@ -742,6 +790,8 @@ def assign_roles(
     ``prefer_mid`` is the previous discovery's mid hop: it is kept while it
     is still a candidate on the path and still answers direct echo, so a
     noisy two-sample median cannot move the target every 30 minutes.
+    ``home`` (from ``home_nets``) holds the networks of an ISP gateway in router mode: hops inside
+    them are skipped, and the first one is recorded as ``isp_gw``.
     """
     res = RoleResult()
     sfx = "6" if family == 6 else ""
@@ -794,13 +844,29 @@ def assign_roles(
     elif gateway and not is_gateway(gw_ip):
         res.anomalies.append("first hop %s is not your gateway %s — VPN or wrong interface?" % (gw_ip, gateway))
 
+    def in_home(ip: Optional[str]) -> bool:
+        try:
+            a = ipaddress.ip_address((ip or "").split("%")[0])
+        except ValueError:
+            return False
+        return any(a.version == n.version and a in n for n in home)
+
     isp: Optional[Hop] = None
+    isp_gw: Optional[Hop] = None
     for h in hops:
         if h.ttl == 1 and (in_lan(h.ip) or h.ip is None):
             continue
         if h.ip and not in_lan(h.ip):
+            if h.ttl > 1 and in_home(h.ip):
+                isp_gw = isp_gw or h
+                continue
             isp = h
             break
+    if isp_gw is not None:
+        res.info["isp_gw" + sfx] = {"ip": isp_gw.ip, "ttl": isp_gw.ttl, "median_ms": isp_gw.median_ms, "probed": False,
+                                    "reason": "the ISP gateway in router mode (double NAT): part of the home, not the ISP"}
+        res.reasons.append("IPv%d: hop %d %s is the ISP gateway in router mode (double NAT); the first ISP hop is %s"
+                           % (family, isp_gw.ttl, isp_gw.ip, isp.ip if isp else "not found"))
     if isp is None:
         res.roles[isp_role] = None
         res.info[isp_role] = {"ip": None, "probed": False, "reason": "no hop past the gateway answered"}
@@ -1105,6 +1171,19 @@ class Tracer:
             self._gateway6 = route["gateway6"]
         return route
 
+    def _home_nets(self, fam: int) -> List[Any]:
+        """``home_nets`` from the gateway admin address, the router's WAN address (UPnP) and our own IPv6."""
+        try:
+            if fam == 4:
+                url = str(((self.cfg or {}).get("docsis") or {}).get("url") or "")
+                m = re.match(r"^\w+://\[?([^/\]]+?)\]?(?::\d+)?(?:/|$)", url)
+                wan = (self.state.latest("igd") or {}).get("ext_ip")
+                return home_nets(4, gateway_host=m.group(1) if m else None, router_wan_ip=wan)
+            return home_nets(6, own_v6=_source_addr(6, DST6))
+        except Exception:  # noqa: BLE001
+            log.debug("tracer: home networks unavailable", exc_info=True)
+            return []
+
     @staticmethod
     def _lan_net(route: dict) -> Optional[Any]:
         lan_ip = route.get("lan_ip")
@@ -1252,7 +1331,8 @@ class Tracer:
                 prev = self._prev.get(dst)
                 prev_mid = ((prev or {}).get("roles") or {}).get("mid_hop") if fam == 4 else None
                 roles = assign_roles(hops, fam, gateway, lan_net if fam == 4 else None,
-                                     lambda ip, _f=fam: self._echo_check(_f, ip), prefer_mid=prev_mid)
+                                     lambda ip, _f=fam: self._echo_check(_f, ip), prefer_mid=prev_mid,
+                                     home=self._home_nets(fam))
                 rd = self._rdns_lookup([h.ip for h in hops if h.ip])
                 for h in hops:
                     if h.ip:
@@ -1357,6 +1437,6 @@ class Tracer:
 
 __all__ = [
     "Hop", "parse_tracepath", "parse_ping_ttl", "parse_traceroute", "parse_mtr", "NativeTracer", "CommandTracer",
-    "RoleResult", "assign_roles", "path_changed", "mark_reached", "Tracer", "DST4", "DST6", "TRACER_TARGET", "ECHO_CHECK_MIN",
+    "RoleResult", "assign_roles", "home_nets", "path_changed", "mark_reached", "Tracer", "DST4", "DST6", "TRACER_TARGET", "ECHO_CHECK_MIN",
     "ECHO_CHECK_N", "MID_HOP_DELTA_MS", "SWEEP_MIN_INTERVAL_S",
 ]

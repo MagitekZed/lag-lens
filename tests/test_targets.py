@@ -98,3 +98,16 @@ class DnsGatewayTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class NoIpv6Tests(unittest.TestCase):
+    def test_private_only_ipv6_starts_with_the_ipv6_targets_off(self):
+        route = dict(ROUTE, gateway6=None, iface6=None, v6_note="only a private IPv6 address")
+        ts = {t.key: t for t in targets.static_targets(DEFAULTS, FakePlatform([]), resolver=no_resolver, route=route)}
+        self.assertEqual((ts["gw6"].enabled, ts["gw6"].reason), (False, "only a private IPv6 address"))
+        for key in ("inet6_cf", "inet6_g", "tcp_cf6"):
+            self.assertEqual((ts[key].enabled, ts[key].reason), (False, targets.NO_V6_REASON), key)
+        self.assertTrue(ts["inet4_cf"].enabled and ts["gw4"].enabled)
+        ts = {t.key: t for t in targets.static_targets(DEFAULTS, FakePlatform([]), resolver=no_resolver, route=ROUTE)}
+        self.assertTrue(ts["inet6_cf"].enabled and ts["gw6"].enabled)
+

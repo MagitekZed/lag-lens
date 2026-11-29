@@ -35,9 +35,13 @@ import shutil
 import time
 from typing import Any, Callable, Dict, Optional
 
+from laglens import targets as targetsmod
+from laglens.platform.base import V6_PRIVATE_NOTE
 from laglens.supervisor import start_thread
 
 log = logging.getLogger("laglens.host")
+#: why a gateway target is off when the route has none (only these are undone when it returns)
+_ROUTE_REASONS = ("no IPv4 default route", "no IPv6 default route", V6_PRIVATE_NOTE)
 
 LINK_INTERVAL_S = 10.0
 VPN_INTERVAL_S = 300.0
@@ -176,14 +180,23 @@ class HostCollector:
             return
         self.refresh_static()
         for key, addr, why in (("gw4", route.get("gateway"), "no IPv4 default route"),
-                               ("gw6", route.get("gateway6"), "no IPv6 default route")):
+                               ("gw6", route.get("gateway6"), route.get("v6_note") or "no IPv6 default route")):
             t = self.state.target(key)
-            if t is None or t.addr == addr:
+            if t is None:
+                continue
+            # a gateway that left keeps its address, so it can come back with the same one; other reasons
+            # (a blocked Local Network permission) are the scheduler's to undo
+            back = bool(addr) and not t.enabled and t.reason in _ROUTE_REASONS
+            if t.addr == addr and not back:
                 continue
             if addr:
                 self.state.set_target_state(key, addr=addr, enabled=True, reason=None)
             else:
                 self.state.set_target_state(key, enabled=False, reason=why)
+        if bool(route.get("gateway6")) != bool(old.get("gateway6")):
+            targetsmod.apply_v6(self.state, route)
+            log.info("host: IPv6 internet %s", "available" if route.get("gateway6") else
+                     "gone (%s)" % (route.get("v6_note") or "no IPv6 default route"))
         if route.get("iface") != prev_iface:
             self._prev_stats, self._prev_t = None, None  # the counters of another adapter
             wifi = bool((self.state.host or {}).get("wifi"))

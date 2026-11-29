@@ -66,6 +66,18 @@ class RouteTests(unittest.TestCase):
         self.assertEqual(r["prefixlen"], 24)
         self.assertEqual(r["expires6"], 1497)
 
+    def test_private_only_ipv6_is_no_ipv6(self):
+        ula = '[{"ifname":"enp3s0","addr_info":[{"family":"inet6","local":"fd12:3456:789a:1::50","scope":"global"},' \
+              '{"family":"inet6","local":"fe80::aaa1:59ff:fe12:3456","scope":"link"}]}]'
+        p = make({IP_ROUTE: fx("ip_route_default.json"), IP6_ROUTE: fx("ip_6_route_default.json"), IP_ADDR: fx("ip_addr_enp3s0.json"),
+                  ("ip", "-j", "-6", "addr", "show", "dev", "enp3s0"): ula})
+        r = p.default_route()
+        self.assertIsNone(r["gateway6"])
+        self.assertIn("private IPv6", r["v6_note"])
+        p = make({IP_ROUTE: fx("ip_route_default.json"), IP6_ROUTE: fx("ip_6_route_default.json"), IP_ADDR: fx("ip_addr_enp3s0.json"),
+                  ("ip", "-j", "-6", "addr", "show", "dev", "enp3s0"): ula.replace("fd12:3456:789a:1::50", "2601:abcd:1234:5678::1a2b")})
+        self.assertEqual(p.default_route()["gateway6"], "fe80::1%enp3s0")
+
     def test_text_fallback_when_json_fails(self):
         p = make({IP_ROUTE: (1, "", "bad option"), ("ip", "route", "show", "default"): "default via 10.0.0.1 dev enp3s0 proto dhcp metric 100 \n"})
         r = p.default_route()

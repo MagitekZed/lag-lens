@@ -53,6 +53,17 @@ class RouteTests(unittest.TestCase):
         self.assertEqual(r["lan_ip"], "10.0.0.35")
         self.assertEqual(r["prefixlen"], 24)
 
+    def test_private_only_ipv6_is_no_ipv6(self):
+        ula = fx("ifconfig_en0.txt").replace("2601:abcd:1234:5678:1111:2222:3333:4444", "fd12:3456:789a:1::35")
+        p = make({ROUTE_DEFAULT: fx("route_get_default.txt"), ROUTE6_DEFAULT: fx("route_get_inet6_default.txt"), IFCONFIG_EN0: ula})
+        r = p.default_route()
+        self.assertIsNone(r["gateway6"])
+        self.assertIsNone(r["iface6"])
+        self.assertIn("private IPv6", r["v6_note"])
+        self.assertEqual((r["gateway"], r["lan_ip"]), ("10.0.0.1", "10.0.0.35"))
+        self.assertNotIn("v6_note", make({ROUTE_DEFAULT: fx("route_get_default.txt"), ROUTE6_DEFAULT: fx("route_get_inet6_default.txt"),
+                                          IFCONFIG_EN0: fx("ifconfig_en0.txt")}).default_route())
+
     def test_netstat_fallback(self):
         p = make({("netstat", "-rn"): fx("netstat_rn.txt"), ROUTE6_DEFAULT: (1, "", "route: not in table")})
         r = p.default_route()

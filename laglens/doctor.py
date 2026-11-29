@@ -22,6 +22,7 @@ are absent) and fall back to the ping binary through the platform layer.
 from __future__ import annotations
 
 import inspect
+import ipaddress
 import logging
 import os
 import platform as pyplatform
@@ -293,7 +294,10 @@ def v6_global_addr() -> Optional[str]:
             s.close()
     except OSError:
         return None
-    if a.startswith("fe80") or a == "::":
+    try:
+        if not ipaddress.ip_address(a.split("%")[0]).is_global:
+            return None  # link-local or a private fdxx:: address: no IPv6 internet
+    except ValueError:
         return None
     return a
 
@@ -534,6 +538,10 @@ class Doctor:
             out.append(check("internet_v6", OK if i6.get("received") else WARN,
                              "%s %d/%d; global address %s" % (INET6, i6.get("received", 0), i6.get("sent", 0), a6 or "none"),
                              None if i6.get("received") else "IPv6 targets will be disabled"))
+        elif self.route.get("v6_note"):
+            out.append(check("internet_v6", WARN, self.route["v6_note"],
+                             "IPv6 targets disabled. The first ISP hop may then go unmeasured (Comcast's IPv4 one ignores "
+                             "pings): set your router's IPv6 to pass-through (bridge) or DHCPv6 prefix delegation"))
         else:
             out.append(check("internet_v6", WARN, "no IPv6 default route or global address", "IPv6 targets disabled (fine if Comcast gave none)"))
         return out

@@ -37,6 +37,7 @@ import threading
 import time
 from typing import Any, Callable, Dict, List, Optional
 
+from laglens import targets as targetsmod
 from laglens.state import F_ERROR, F_LOADTEST, F_LOST, KIND_TCP, Sample, Target
 from laglens.supervisor import start_thread
 
@@ -329,6 +330,8 @@ class TcpProber:
                 continue
             if only_unresolved and t.addr:
                 continue
+            if targetsmod.v6_targets_off(t):
+                continue  # no IPv6 internet here: collectors.host switches it back on
             ip = self.resolve(name, t.family)
             if ip is None:
                 if t.family == 6 and is_v4_mapped(t.addr):

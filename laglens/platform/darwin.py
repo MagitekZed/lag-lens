@@ -4,10 +4,11 @@ import json
 import re
 from typing import Any, Dict, List, Optional
 
-from laglens.platform.base import Platform, empty_stats, to_float, to_int
+from laglens.platform.base import Platform, drop_private_v6, empty_stats, to_float, to_int
 
 _KV_LINE = re.compile(r"^\s*([A-Za-z_ ]+?):\s*(.*?)\s*$")
 _IFCONFIG_INET = re.compile(r"^\s*inet (\d+\.\d+\.\d+\.\d+) netmask 0x([0-9a-fA-F]{8})", re.M)
+_IFCONFIG_INET6 = re.compile(r"^\s*inet6 (\S+) prefixlen \d+(.*)$", re.M)
 _IFCONFIG_MEDIA = re.compile(r"^\s*media:\s*(.+?)\s*$", re.M)
 _IFCONFIG_STATUS = re.compile(r"^\s*status:\s*(\S+)", re.M)
 _MEDIA_SPEED = re.compile(r"(\d+(?:\.\d+)?)\s*(G|M)?base", re.I)
@@ -128,13 +129,17 @@ class DarwinPlatform(Platform):
                 gw6 = "%s%%%s" % (gw6, kv6["interface"])
             res["gateway6"] = gw6
             res["iface6"] = kv6.get("interface") or None
-        if res["iface"]:
-            txt = self.run(["ifconfig", res["iface"]])
-            if txt:
-                m = _IFCONFIG_INET.search(txt)
-                if m:
-                    res["lan_ip"] = m.group(1)
-                    res["prefixlen"] = netmask_to_prefixlen(m.group(2))
+        txt = self.run(["ifconfig", res["iface"]]) if res["iface"] else None
+        if txt:
+            m = _IFCONFIG_INET.search(txt)
+            if m:
+                res["lan_ip"] = m.group(1)
+                res["prefixlen"] = netmask_to_prefixlen(m.group(2))
+        if res["gateway6"]:
+            txt6 = txt if res["iface6"] == res["iface"] else (self.run(["ifconfig", res["iface6"]]) if res["iface6"] else None)
+            if txt6:
+                drop_private_v6(res, [m6.group(1) for m6 in _IFCONFIG_INET6.finditer(txt6)
+                                      if not any(f in m6.group(2) for f in ("tentative", "duplicated", "detached"))])
         if res["lan_ip"] is None and res["gateway"]:
             res["lan_ip"] = self.lan_ip(res["gateway"])
         return res

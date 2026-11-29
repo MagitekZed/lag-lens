@@ -39,6 +39,13 @@ access network / upstream / IPv6-only / upload saturation / DNS / this computer)
 plain-English verdict with a "Tell Comcast" block. Everything is saved every 30 s into a single
 self-contained `report.html` you can keep or send.
 
+**Your own router behind the Xfinity gateway.** With the gateway bridged, your router talks to Comcast
+directly. If it has to stay in router mode (double NAT, e.g. with Xfinity's Wi-Fi extenders), Lag Lens
+recognises the gateway's LAN address (`docsis.url`, or your router's private WAN address from UPnP) and skips it
+when it picks the first Comcast hop. Comcast's first IPv4 hop usually ignores pings, so that hop is measured
+over IPv6: give your router IPv6 (pass-through/bridge, or DHCPv6 with prefix delegation). With only a private
+`fdxx::` address the IPv6 targets are switched off and the startup check says so.
+
 ## Quick start
 
 ```sh

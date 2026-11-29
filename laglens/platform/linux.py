@@ -3,7 +3,7 @@ import json
 import re
 from typing import Any, Dict, List, Optional
 
-from laglens.platform.base import Platform, empty_stats, to_float, to_int
+from laglens.platform.base import Platform, drop_private_v6, empty_stats, to_float, to_int
 
 _SYSFS_STATS = {
     "rx_bytes": "rx_bytes",
@@ -111,6 +111,12 @@ class LinuxPlatform(Platform):
                         break
         if res["lan_ip"] is None and res["gateway"]:
             res["lan_ip"] = self.lan_ip(res["gateway"])
+        if res["gateway6"] and res["iface6"]:
+            a6 = self._ip_json("-6", "addr", "show", "dev", res["iface6"])
+            if isinstance(a6, list):
+                drop_private_v6(res, [ai.get("local") for e in a6 if isinstance(e, dict) for ai in (e.get("addr_info") or [])
+                                      if ai.get("family") == "inet6" and ai.get("local") and not ai.get("tentative")
+                                      and not ai.get("dadfailed")])
         return res
 
     def _proc_net_route(self, res: Dict[str, Any]) -> None:

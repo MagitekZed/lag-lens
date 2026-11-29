@@ -146,6 +146,33 @@ def _anycast_label(addr: str) -> str:
     return "%s (%s)" % (addr, who) if who else addr
 
 
+#: reason on the IPv6 targets while the network has no IPv6 internet (only this reason is undone)
+NO_V6_REASON = "no IPv6 internet on this network"
+#: home-network roles whose IPv6 address does not need IPv6 internet
+_V6_LOCAL_ROLES = ("gateway", "xbox", "plex_server", "plex_player")
+
+
+def v6_targets_off(t: Target) -> bool:
+    """Whether ``t`` is switched off only because the network has no IPv6 internet."""
+    return t.family == 6 and not t.enabled and t.reason == NO_V6_REASON
+
+
+def apply_v6(state: Any, route: dict) -> None:
+    """Switch the IPv6 internet targets off when the network has no IPv6, and back on when it has.
+
+    Without IPv6 (no default route, or only a private ``fdxx::`` address) they would log 100 %
+    loss for the whole session. ``gw6`` is handled with the other gateway (``collectors.host``).
+    """
+    on = bool(route.get("gateway6"))
+    for t in state.targets_list():
+        if t.family != 6 or t.role in _V6_LOCAL_ROLES:
+            continue
+        if not on and t.enabled:
+            state.set_target_state(t.key, enabled=False, reason=NO_V6_REASON)
+        elif on and v6_targets_off(t) and t.addr:
+            state.set_target_state(t.key, enabled=True, reason=None)
+
+
 def static_targets(
     cfg: dict, platform: Any, resolver: Optional[Resolver] = None, route: Optional[dict] = None
 ) -> List[Target]:
@@ -167,7 +194,8 @@ def static_targets(
 
     add("gw4", "gateway", gw4, 4, "icmp", "Gateway %s" % gw4 if gw4 else "Gateway", rate_hz=rate,
         reason=None if gw4 else "no default route: is the network up?")
-    add("gw6", "gateway", gw6, 6, "icmp", "IPv6 gateway", rate_hz=rate, reason=None if gw6 else "no IPv6 default route")
+    add("gw6", "gateway", gw6, 6, "icmp", "IPv6 gateway", rate_hz=rate,
+        reason=None if gw6 else (route.get("v6_note") or "no IPv6 default route"))
 
     v4 = [a for a in tcfg.get("v4", []) if isinstance(a, str)]
     v6 = [a for a in tcfg.get("v6", []) if isinstance(a, str)]
@@ -240,6 +268,10 @@ def static_targets(
             host = _url_host(url)
             add("cdn_%d" % i, "cdn", host, 4, "cdn", "CDN %s" % (host or url), rate_hz=1.0 / float(cdn.get("interval_s", 60) or 60),
                 port=443, extra={"url": url})
+    if not gw6:
+        for t in out:
+            if t.family == 6 and t.enabled and t.role not in _V6_LOCAL_ROLES:
+                t.enabled, t.reason = False, NO_V6_REASON
     return out
 
 
@@ -327,6 +359,6 @@ def save_targets(state: State, store: Any) -> None:
 
 __all__ = [
     "build_targets", "static_targets", "save_targets", "targets_document", "resolve_many", "default_resolver",
-    "lan_resolver", "is_ipv4_mapped",
+    "lan_resolver", "is_ipv4_mapped", "apply_v6", "v6_targets_off", "NO_V6_REASON",
     "RATE_DNS", "RATE_TCP", "RATE_NTP", "RATE_CDN", "TCP_NAME_KEYS", "NTP_NAME_KEYS",
 ]

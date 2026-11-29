@@ -3,6 +3,22 @@
 All notable changes to Lag Lens are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/) and versions follow SemVer.
 
+## [1.0.27] - 2026-11-28
+
+### Fixed
+- Behind an Xfinity gateway in router mode (your own router plugged into it, double NAT) the "first Comcast
+  hop" was the gateway's own LAN address (10.0.0.1), one hop inside the home, so the Comcast evidence would
+  have measured the home network. Hops past your router that belong to the ISP gateway are now skipped: the
+  gateway admin address from `docsis.url`, the /24 of your router's private WAN address (UPnP) and, for IPv6,
+  the home's /56. The skipped hop is listed as `isp_gw` with a note ("hop 2 10.0.0.1 is the ISP gateway in
+  router mode (double NAT); the first ISP hop is 10.60.x.x").
+- A network that hands out only a private IPv6 address (`fdxx::`, e.g. a router that gets no IPv6 prefix from
+  a gateway in router mode) counted as having IPv6, so the IPv6 internet targets would have logged 100 % loss
+  all session. Such a network now counts as having no IPv6: the IPv6 targets are switched off with the reason
+  "no IPv6 internet on this network", switched back on when IPv6 returns mid-session, and the startup check
+  explains that the first Comcast hop may go unmeasured (its IPv4 address ignores pings) and how to fix it.
+- A gateway target that went away (no default route) stayed off when it came back with the same address.
+
 ## [1.0.26] - 2026-11-27
 
 ### Fixed

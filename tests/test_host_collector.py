@@ -11,7 +11,8 @@ from pathlib import Path
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from laglens.collectors.host import HostCollector  # noqa: E402
-from laglens.platform.base import Platform  # noqa: E402
+from laglens.platform.base import V6_PRIVATE_NOTE, Platform  # noqa: E402
+from laglens import targets as targetsmod  # noqa: E402
 from laglens.state import State, Target  # noqa: E402
 
 
@@ -151,6 +152,31 @@ class StaticFactsTests(unittest.TestCase):
         hc.step()
         self.assertEqual(ctx.state.host["iface"], "wlp2s0")
         self.assertEqual([n for n in ctx.state.drain_notes() if n["type"] == "iface_change"], [])
+
+    def test_ipv6_internet_going_away_switches_the_ipv6_targets(self):
+        # a router that loses its IPv6 prefix (e.g. now behind an ISP gateway in router mode) keeps only fdxx::
+        ctx, clk, hc = make()
+        for key, role, kind, addr in (("gw6", "gateway", "icmp", "fe80::1%enp3s0"), ("inet6_cf", "anycast", "icmp", "2606:4700:4700::1111"),
+                                      ("tcp_cf6", "tcp", "tcp", "2606:4700:4700::1111")):
+            ctx.state.add_target(Target(id=-1, key=key, role=role, addr=addr, family=6, kind=kind, label=key, rate_hz=4.0))
+        ctx.state.add_target(Target(id=-1, key="dns_cf6", role="dns", addr=None, family=6, kind="dns", label="x", rate_hz=1.0,
+                                    enabled=False, reason="cannot resolve"))
+        hc.step()
+        clk.tick(11)
+        ctx.platform.route = dict(ctx.platform.route, gateway6=None, iface6=None, v6_note=V6_PRIVATE_NOTE)
+        hc.step()
+        t = ctx.state.target
+        self.assertEqual((t("gw6").enabled, t("gw6").reason), (False, V6_PRIVATE_NOTE))
+        self.assertEqual((t("inet6_cf").enabled, t("inet6_cf").reason), (False, targetsmod.NO_V6_REASON))
+        self.assertFalse(t("tcp_cf6").enabled)
+        self.assertEqual(t("dns_cf6").reason, "cannot resolve")
+        self.assertTrue(t("gw4").enabled if t("gw4") else True)
+        clk.tick(11)
+        ctx.platform.route = dict(ctx.platform.route, gateway6="fe80::1%enp3s0", iface6="enp3s0", v6_note=None)
+        hc.step()
+        self.assertTrue(t("gw6").enabled and t("inet6_cf").enabled and t("tcp_cf6").enabled)
+        self.assertIsNone(t("inet6_cf").reason)
+        self.assertEqual((t("dns_cf6").enabled, t("dns_cf6").reason), (False, "cannot resolve"))  # not ours to undo
 
     def test_no_route_degraded(self):
         ctx = Ctx()

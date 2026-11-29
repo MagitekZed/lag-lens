@@ -10,7 +10,9 @@ Tests inject ``runner``, ``reader``, ``exists``, ``env`` and ``which`` fakes.
 
 Return shapes (identical on Linux and macOS):
 
-* ``default_route()`` → ``{'gateway','iface','gateway6','iface6','lan_ip','prefixlen'}``
+* ``default_route()`` → ``{'gateway','iface','gateway6','iface6','lan_ip','prefixlen'}``; ``gateway6``
+  stays ``None`` when the adapter has only private IPv6 addresses (``fdxx::``, no IPv6 internet),
+  and ``v6_note`` then says so
 * ``route_to(addr)`` → ``{'iface','src'}``
 * ``iface_stats(iface)`` → counters dict (``rx_bytes, tx_bytes, rx_packets,
   tx_packets, rx_errors, tx_errors, rx_dropped, tx_dropped, crc, collisions,
@@ -114,6 +116,35 @@ def is_private(addr: Optional[str]) -> bool:
     except ValueError:
         return False
     return ip.is_private or ip.is_loopback or ip.is_link_local or (ip.version == 4 and ip in CGNAT_NET)
+
+
+#: why ``gateway6`` is ``None`` although the router announces an IPv6 default route
+V6_PRIVATE_NOTE = "only a private IPv6 address (fdxx::): the router passes no IPv6 internet"
+
+
+def has_global_v6(addrs: Sequence[str]) -> bool:
+    """Whether any address is a global IPv6 unicast address (not link-local, not a private fc00::/7 one)."""
+    for a in addrs:
+        try:
+            ip = ipaddress.ip_address(str(a).split("%")[0])
+        except ValueError:
+            continue
+        if ip.version == 6 and ip.is_global:
+            return True
+    return False
+
+
+def drop_private_v6(res: Dict[str, Any], addrs: Optional[Sequence[str]]) -> None:
+    """Clear ``gateway6`` when the IPv6 adapter's addresses are known and none is global.
+
+    A router that gets no IPv6 prefix itself (e.g. behind an ISP gateway in router mode) still
+    announces a default route with a private ``fdxx::`` address; pinging the IPv6 internet from
+    there only ever times out, so the IPv6 targets would log 100 % loss all session.
+    """
+    if res.get("gateway6") and addrs is not None and not has_global_v6(addrs):
+        res["gateway6"] = None
+        res["iface6"] = None
+        res["v6_note"] = V6_PRIVATE_NOTE
 
 
 class Platform:
@@ -298,5 +329,6 @@ class Platform:
 
 __all__ = [
     "Platform", "default_runner", "default_reader", "empty_stats", "to_int", "to_float", "is_private",
-    "STATS_KEYS", "CMD_TIMEOUT_S", "TUNNEL_IFACE_RE", "CGNAT_NET", "TERMINAL_APP_NAMES",
+    "STATS_KEYS", "CMD_TIMEOUT_S", "TUNNEL_IFACE_RE", "CGNAT_NET", "TERMINAL_APP_NAMES", "V6_PRIVATE_NOTE",
+    "has_global_v6", "drop_private_v6",
 ]

@@ -31,6 +31,7 @@ from laglens.probes.path import (  # noqa: E402
     NativeTracer,
     Tracer,
     assign_roles,
+    home_nets,
     parse_mtr,
     parse_ping_ttl,
     parse_traceroute,
@@ -582,6 +583,43 @@ class RoleTests(unittest.TestCase):
         # the isp hop itself can never be kept as the mid hop
         r = assign_roles(hops_v4(), 4, "10.0.0.1", LAN, lambda ip: 5, prefer_mid="10.60.12.1")
         self.assertEqual(r.roles["mid_hop"], "11.0.1.157")
+
+    def test_isp_gateway_in_router_mode_is_not_the_isp_hop(self):
+        # own router 192.168.1.1 → ISP gateway in router mode 10.0.0.1 (double NAT) → ISP
+        hops = [Hop(1, "192.168.1.1", [2.0]), Hop(2, "10.0.0.1", [2.6]), Hop(3, "10.60.12.1", [14.0]),
+                Hop(4, "11.0.1.157", [21.0]), Hop(5, "1.1.1.1", [22.0], reached=True)]
+        lan = ipaddress.ip_network("192.168.1.0/24")
+        before = assign_roles(hops, 4, "192.168.1.1", lan, lambda ip: 5)
+        self.assertEqual(before.roles["isp_hop"], "10.0.0.1")  # what 1.0.26 measured as "the first Comcast hop"
+        r = assign_roles(hops, 4, "192.168.1.1", lan, lambda ip: 5, home=home_nets(4, gateway_host="10.0.0.1"))
+        self.assertEqual(r.roles["isp_hop"], "10.60.12.1")
+        self.assertEqual(r.roles["mid_hop"], "11.0.1.157")
+        self.assertEqual(r.info["isp_gw"]["ip"], "10.0.0.1")
+        self.assertFalse(r.info["isp_gw"]["probed"])
+        self.assertNotIn("isp_gw", r.roles)
+        self.assertTrue(any("router mode" in x and "10.60.12.1" in x for x in r.reasons))
+        # the router's private WAN address finds it too (another gateway address, no docsis.url)
+        r = assign_roles(hops, 4, "192.168.1.1", lan, lambda ip: 5, home=home_nets(4, router_wan_ip="10.0.0.73"))
+        self.assertEqual(r.roles["isp_hop"], "10.60.12.1")
+        # a bridged gateway is not on the path: nothing changes
+        r = assign_roles(hops_v4(), 4, "10.0.0.1", LAN, lambda ip: 5, home=home_nets(4, gateway_host="10.0.0.1"))
+        self.assertEqual(r.roles["isp_hop"], "10.60.12.1")
+        self.assertNotIn("isp_gw", r.info)
+
+    def test_home_nets(self):
+        self.assertEqual([str(n) for n in home_nets(4, gateway_host="10.0.0.1", router_wan_ip="10.0.0.73")],
+                         ["10.0.0.1/32", "10.0.0.0/24"])
+        self.assertEqual(home_nets(4, gateway_host="modem.local", router_wan_ip="11.0.9.9"), [])  # public WAN: no NAT ahead
+        self.assertEqual([str(n) for n in home_nets(6, own_v6="2601:abcd:1234:5678::1a2b")], ["2601:abcd:1234:5600::/56"])
+        self.assertEqual(home_nets(6, own_v6="fd00:1:2::3"), [])
+        self.assertEqual(home_nets(6, own_v6=None), [])
+        # IPv6 through prefix delegation: the ISP gateway's own address shares the home /56
+        hops = [Hop(1, "2601:abcd:1234:5601::1", [2.0]), Hop(2, "2601:abcd:1234:5600::fe", [2.5]),
+                Hop(3, "2001:558:1:2::2", [14.0]), Hop(4, "2606:4700:4700::1111", [20.0], reached=True)]
+        r = assign_roles(hops, 6, "2601:abcd:1234:5601::1", None, lambda ip: 5,
+                         home=home_nets(6, own_v6="2601:abcd:1234:5601::99"))
+        self.assertEqual(r.roles["isp_hop6"], "2001:558:1:2::2")
+        self.assertEqual(r.info["isp_gw6"]["ip"], "2601:abcd:1234:5600::fe")
 
     def test_isp_hop_not_answering_direct_echo_is_listed_not_probed(self):
         r = assign_roles(hops_v4(), 4, "10.0.0.1", LAN, lambda ip: 2)
