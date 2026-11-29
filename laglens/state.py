@@ -548,6 +548,24 @@ class State:
             gw = t.addr if t is not None else None
         return gateway_is_modem(self.cfg, gw)
 
+    def modem_routes(self) -> bool:
+        """Behind a router of the user's own: is the modem still a router (double NAT) rather than bridged?
+
+        The tracer says so: it names the modem as the ISP gateway in router mode, or the modem answers as a hop
+        past the user's router."""
+        if self.gateway_is_modem():
+            return False
+        path = self.path or {}
+        if any(str(k).startswith("isp_gw") for k in (path.get("role_info") or {})):
+            return True
+        url = ((self.cfg or {}).get("docsis") or {}).get("url") or DEFAULT_MODEM_URL
+        try:
+            modem = urllib.parse.urlsplit(str(url)).hostname
+        except ValueError:
+            return False
+        return bool(modem) and any(isinstance(h, dict) and h.get("ip") == modem and (h.get("ttl") or 0) > 1
+                                   for h in path.get("v4") or [])
+
     def modem_name(self) -> str:
         """The gateway's name from its status pages (XB7, XB8, ...); "XB7" until it is known."""
         d = self.latest("docsis") or {}

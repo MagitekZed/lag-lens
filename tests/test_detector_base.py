@@ -210,6 +210,33 @@ class SymptomTests(DetectorBase):
         self.assertFalse(evs[0].peak["permission"])
         self.assertIn("errno 51", evs[0].note)
 
+    def test_probe_error_when_this_computers_own_connection_drops(self):
+        # the gateway and the internet refused together: not a Local Network block, this computer's link
+        s = self.s
+
+        def per(t):
+            if T0 + 20 <= t < T0 + 23:
+                s.emit("gw4", t + 0.9, error=65)
+                s.emit("inet4_cf", t + 0.92, error=65)
+
+        feed(s, self.det.step, T0, T0 + 40, keys=["inet6_cf"], per_second=per)
+        evs = s.events("probe_error", "gw4")
+        self.assertEqual(len(evs), 1)
+        self.assertFalse(evs[0].peak["permission"])
+        self.assertEqual(evs[0].severity, 2)
+        self.assertIn("this computer's own connection dropped", evs[0].note)
+        self.assertNotIn("Local Network", evs[0].note)
+        # another LAN device refusing while the internet answers is merely unreachable, not a permission block
+        s2 = Session(cfg=make_cfg(warmup_s=30))
+        self.addCleanup(s2.close)
+        feed(s2, Detector(s2.ctx).step, T0, T0 + 40, keys=["inet4_cf"],
+             per_second=lambda t: s2.emit("xbox", t + 0.9, error=65) if T0 + 20 <= t < T0 + 23 else None)
+        evs = s2.events("probe_error", "xbox")
+        self.assertEqual(len(evs), 1)
+        self.assertFalse(evs[0].peak["permission"])
+        self.assertEqual(evs[0].severity, 1)
+        self.assertIn("did not answer on the local network", evs[0].note)
+
     def test_send_errors_of_a_sleeping_xbox_are_not_symptoms(self):
         s = self.s
         s.state.xbox = dict(s.state.xbox, state="asleep")  # rest mode: no ARP answer, so macOS refuses the sends

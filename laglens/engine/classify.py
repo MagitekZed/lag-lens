@@ -383,10 +383,13 @@ class TargetView:
         if not self.known:
             return "%s: no samples" % label_of(self.target)
         if self.p95 is None:
-            return "%s: %s loss, no replies" % (label_of(self.target), _fmt_pct(lp))
-        out = "%s: %s loss, %s" % (label_of(self.target), _fmt_pct(lp), _fmt_ms(self.d_p95))
-        if self.max is not None:
-            out += " (p95 %d ms, max %d ms)" % (int(round(self.p95)), int(round(self.max)))
+            out = "%s: %s loss, no replies" % (label_of(self.target), _fmt_pct(lp))
+        else:
+            out = "%s: %s loss, %s" % (label_of(self.target), _fmt_pct(lp), _fmt_ms(self.d_p95))
+            if self.max is not None:
+                out += " (p95 %d ms, max %d ms)" % (int(round(self.p95)), int(round(self.max)))
+        if self.err:
+            out += ", %d send%s refused by this computer" % (self.err, "" if self.err == 1 else "s")
         return out
 
 
@@ -407,6 +410,7 @@ class Features:
         self.wifi_event = False
         self.link_event = False
         self.link_down = False  # this computer's link had no carrier (detector link_down span)
+        self.send_fail = False  # this computer refused its own sends to the router and past it (see extract_features)
         self.loadtest = False
         self.xbox_state = "unknown"
         self.xbox_link_mbps: Optional[int] = None
@@ -700,6 +704,12 @@ def extract_features(ep: Episode, ctx: Any, now: Optional[float] = None) -> Feat
         stats_affected = (lp is not None and lp >= AFFECTED_LOSS_PCT and v.lost >= 2) or (
             v.d_p95 is not None and v.d_p95 >= max(v.floor, (v.base_p50 or 0.0)) and v.d_p95 >= v.floor)
         v.affected = v.symptom or (v.target.id in ep.targets) or stats_affected
+    # this computer refused its own sends (EHOSTUNREACH...) to the router and to a target past the home alike: its
+    # own connection dropped (an adapter reset, a lost DHCP lease) and the probes never left it, so whatever the
+    # targets did then says nothing about the network. A LAN-only refusal is a sleeping device or a Local Network
+    # block instead.
+    f.send_fail = (any(v.err for v in f.views.values() if v.target.role == "gateway")
+                   and any(v.err for v in f.views.values() if v.target.role not in LAN_ROLES))
 
     # ---- host exoneration (§7.3)
     cover = 0.0
@@ -725,6 +735,8 @@ def extract_features(ep: Episode, ctx: Any, now: Optional[float] = None) -> Feat
     f.host_cover = (cover / f.dur) if f.dur > 0 else (1.0 if cover > 0 else 0.0)
     if f.host_cover <= 0.5:
         tags = [t for t in tags if t not in HOST_COVER_TYPES]
+    if f.send_fail:
+        tags.append("send_fail")
     f.host_tags = tags
     f.on_wifi = bool(host.get("wifi"))
 
@@ -911,13 +923,18 @@ def rule_probe_link(f: Features) -> RuleResult:
     gw = f.view("gw4")
     xb = f.view("xbox")
     both_lost = bool(gw and xb and f.xbox_state == "awake" and gw.has_loss and xb.has_loss and gw.affected and xb.affected)
-    r.need(f.link_event or both_lost, "no link_flap/iface_errors and not (Xbox lost and gateway lost)")
+    r.need(f.link_event or f.send_fail or both_lost,
+           "no link_flap/iface_errors/refused sends and not (Xbox lost and gateway lost)")
     if r.failed:
         return r
     r.ok = True
-    r.confidence = 0.95 if f.link_down else 0.8
+    r.confidence = 0.95 if (f.link_down or f.send_fail) else 0.8
     if f.link_down:
         r.evidence.append("this computer's own network link was down: the probes never left it")
+        r.signals.add("link")
+    elif f.send_fail:
+        r.evidence.append("this computer refused its own sends to the router and the internet alike (its network "
+                          "connection dropped): the probes never left it")
         r.signals.add("link")
     elif f.link_event:
         r.evidence.append("link flap / interface errors on the probe host coincided with the episode")

@@ -333,6 +333,14 @@ class ComcastTextTests(unittest.TestCase):
         st.set_latest("docsis", {"fw": "7.3.4.0.114", "ds_snr_min": 36.4, "us_pwr_max": 41.3, "log_lines_seen": 0,
                                  "log_clock_offset_s": 3600.0, "t": T0})
         self.assertNotIn("Gateway: XB7", text)
+        # an Xfinity gateway that cannot be bridged: still a router (double NAT) in front of the user's own
+        st.path = dict(st.path, v4=[{"ttl": 1, "ip": None}, {"ttl": 2, "ip": "10.0.0.1"}, {"ttl": 3, "ip": "10.60.12.1"}])
+        text9 = vm.comcast_text(s.ctx, now=T0 + 400, write=False)
+        self.assertIn("Router (customer-owned): 192.168.0.1 Archer AXE75 | Modem: XB7 in router mode (double NAT) "
+                      "firmware 7.3.4.0.114", text9)
+        self.assertNotIn("bridge mode", text9)
+        st.path = dict(st.path, v4=[], role_info={"isp_gw4": {"ip": "10.0.0.1", "ttl": 2}})
+        self.assertIn("in router mode (double NAT)", vm.comcast_text(s.ctx, now=T0 + 400, write=False))
         self.assertIn("Episodes pointing at Comcast's side (local time): 2", text)
         self.assertIn("(5 other episodes left out", text)
         rows = "\n".join(ln for ln in text.splitlines() if ln[:2].isdigit())

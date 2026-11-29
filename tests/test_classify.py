@@ -13,6 +13,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from helpers_detection import (  # noqa: E402
     BEYOND_GW,
+    F_ERROR,
     ICMP_KEYS,
     INTERNET,
     T0,
@@ -194,6 +195,40 @@ class RuleFixtureTests(ClassifyBase):
         self.assertEqual(eps[0].cls, "probe_link")
         self.assertBand(eps[0], "medium")
         self.assertTrue(eps[0].comcast_relevant)
+
+    def test_4_probe_link_when_this_computer_refuses_its_own_sends(self):
+        # a USB Ethernet adapter resets: macOS refuses every IPv4 send ("No route to host") to the router and the
+        # internet alike for 3 s while IPv6 carries on. The targets did nothing; nothing of it is Comcast's.
+        s = self.s
+        v4 = ("gw4", "xbox", "isp_hop4", "mid_hop4", "inet4_cf", "inet4_g")
+        f0 = s.clock.t + 40
+
+        def refused(key, ts):
+            return key in v4 and f0 <= ts < f0 + 3
+
+        feed(s, self.det.step, s.clock.t, f0 + 23, flags=lambda k, ts: F_ERROR if refused(k, ts) else 0,
+             rtt=lambda k, ts, base: 0.065 if refused(k, ts) else base)  # value 65: EHOSTUNREACH on macOS
+        evs = [e for e in s.state.events if e.type == "probe_error"]
+        self.assertTrue(evs)
+        ep = Episode(id="ep-x", t0=f0, t1=f0 + 3, dur_s=3.0, targets=[s.ids["inet4_cf"], s.ids["inet4_g"]],
+                     events=[e.id for e in evs])
+        cm.classify(ep, s.ctx, now=f0 + 23)
+        self.assertEqual(ep.cls, "probe_link")
+        self.assertBand(ep, "high")
+        self.assertIn("send_fail", ep.host_tags)
+        self.assertFalse(ep.comcast_relevant)
+        self.assertEvidence(ep, "this computer refused its own sends to the router and the internet alike",
+                            "sends refused by this computer")
+        # refusals to the internet alone (the router answering) are not this computer's link
+        s2 = Session(cfg=make_cfg(warmup_s=30))
+        self.addCleanup(s2.close)
+        g0 = s2.clock.t + 40
+        feed(s2, Detector(s2.ctx).step, s2.clock.t, g0 + 23,
+             flags=lambda k, ts: F_ERROR if (k in ("inet4_cf", "inet4_g") and g0 <= ts < g0 + 3) else 0,
+             rtt=lambda k, ts, base: 0.051 if (k in ("inet4_cf", "inet4_g") and g0 <= ts < g0 + 3) else base)
+        f2 = cm.extract_features(Episode(id="ep-z", t0=g0, t1=g0 + 3, dur_s=3.0), s2.ctx, now=g0 + 23)
+        self.assertFalse(f2.send_fail)
+        self.assertNotIn("send_fail", f2.host_tags)
 
     def test_5_xbox_lan(self):
         ep = self.episode(lost_keys=["xbox"], fault_s=4)

@@ -710,7 +710,11 @@ class Detector:
                 lan = is_private(target.addr)
             except Exception:  # noqa: BLE001
                 lan = False
-            permission = is_darwin and errno_ == 65 and lan
+            # macOS also refuses sends to the LAN when this computer's own connection drops; then the sends past
+            # the home fail too. Only the gateway proves a Local Network block (another LAN device refusing is
+            # merely asleep or unplugged), as in the scheduler.
+            own_link = lan and self._far_send_errors(inside[0].ts_ms - 1000, s.ts_ms + 1000)
+            permission = is_darwin and errno_ == 65 and lan and target.role == "gateway" and not own_link
             if permission:
                 app = "your terminal app"
                 try:
@@ -725,10 +729,29 @@ class Detector:
                     note = "errno %d (%s)" % (errno_, os.strerror(errno_))
                 except (ValueError, OverflowError):
                     note = "errno %d" % errno_
-                sev = 2
+                if own_link:
+                    note += ": the sends past the router failed too, so this computer's own connection dropped"
+                    sev = 2
+                elif lan:
+                    note += ": the device did not answer on the local network"
+                    sev = 1
+                else:
+                    sev = 2
             self._open_event("probe_error", target, inside[0].ts_ms / 1000.0, sev,
                              {"errno": errno_, "count": len(inside), "permission": permission, "last_t": round(s.ts_ms / 1000.0, 3)},
                              loadtest, t1=s.ts_ms / 1000.0, note=note)
+
+    def _far_send_errors(self, a_ms: float, b_ms: float) -> bool:
+        """Did this computer refuse a send to a target past the home (an ISP hop, the internet) in ``[a_ms, b_ms]``?"""
+        for t in self.state.targets_list():
+            if not t.enabled or t.kind != "icmp" or t.role in classifymod.LAN_ROLES:
+                continue
+            try:
+                if any(x.flags & F_ERROR for x in self.state.raw_window(t.id, a_ms / 1000.0, b_ms / 1000.0)):
+                    return True
+            except Exception:  # noqa: BLE001
+                continue
+        return False
 
     def _dns_symptoms(self, target: Target, samples: Sequence[Sample], edge: float, loadtest: bool) -> None:
         prim, new_idx = self._new_primary(target, samples)

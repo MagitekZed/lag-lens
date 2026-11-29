@@ -3,6 +3,22 @@
 All notable changes to Lag Lens are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/) and versions follow SemVer.
 
+## [1.0.28] - 2026-11-29
+
+### Fixed
+- When this computer's own connection dropped for a moment (a USB Ethernet adapter resetting, a lost DHCP
+  lease), macOS refused every send ("No route to host") to the router and the internet alike, and the episode
+  could be blamed on Comcast's network with "call Comcast" as the next step. Sends this computer refuses are
+  not network loss: when the router and a target past the home are refused together, the episode is now
+  "this computer's network link", tagged `send_fail` and kept out of the Comcast evidence, and the evidence
+  lines count the refused sends ("7 sends refused by this computer").
+- Such a refusal to the router was also reported as a blocked macOS Local Network permission. That note now
+  needs the internet to keep answering while the router is refused, and only the router can show it (another
+  LAN device refusing is asleep or unplugged: "the device did not answer on the local network").
+- The Tell-Comcast block called an Xfinity gateway in router mode (your own router behind it, double NAT)
+  a modem "in bridge mode". It now says "in router mode (double NAT)" when the path shows the gateway as a hop
+  past your router.
+
 ## [1.0.27] - 2026-11-28
 
 ### Fixed

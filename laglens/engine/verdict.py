@@ -393,8 +393,8 @@ def sentence_where(cls: str, band: str, episodes: List[Episode], top: List[dict]
         return ("%s the Plex server and the player dropped together while the router answered normally, which %s the "
                 "cabling or switch they share." % (of, hedge))
     if cls == "probe_link":
-        return ("%s this computer's own link flapped or lost the gateway and the Xbox together, which %s this computer's "
-                "connection, not the internet." % (of, hedge))
+        return ("%s this computer's own link flapped, refused its own sends, or lost the gateway and the Xbox together, "
+                "which %s this computer's connection, not the internet." % (of, hedge))
     if cls == "probe_wifi":
         return "%s this computer's Wi-Fi dropped or roamed at the same moment, which %s the probe host's Wi-Fi." % (of, hedge)
     if cls == "probe_host":
@@ -759,8 +759,9 @@ def comcast_text(ctx: Any, now: Optional[float] = None, episodes: Optional[List[
             gw_desc = "Gateway: %s %s%s" % (model, gw, (" firmware %s" % fw) if fw else "")
         else:
             router = igd.get("model")
-            gw_desc = "Router (customer-owned): %s%s | Modem: %s in bridge mode%s" % (
-                gw, (" %s" % router) if router else "", model, (" firmware %s" % fw) if fw else "")
+            mode = "in router mode (double NAT)" if state.modem_routes() else "in bridge mode"
+            gw_desc = "Router (customer-owned): %s%s | Modem: %s %s%s" % (
+                gw, (" %s" % router) if router else "", model, mode, (" firmware %s" % fw) if fw else "")
         lines.append("%s | WAN IP: %s | IPv6 prefix: %s | Probe host: %s (%s)" % (
             gw_desc, wan_ip, prefix, host.get("hostname") or "?", link.strip()))
         lines.append("")
