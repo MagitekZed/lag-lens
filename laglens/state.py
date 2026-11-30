@@ -566,6 +566,21 @@ class State:
         return bool(modem) and any(isinstance(h, dict) and h.get("ip") == modem and (h.get("ttl") or 0) > 1
                                    for h in path.get("v4") or [])
 
+    def gw6_is_modem(self) -> bool:
+        """Is the IPv6 gateway the modem itself? So with the modem in router mode and the user's router passing
+        IPv6 through: the modem routes IPv4 behind that router while IPv6 reaches the first ISP hop one hop
+        after the gateway (``ping gw6`` then measures the modem's LAN side directly)."""
+        if not self.modem_routes():
+            return False
+        t = self.target("isp_hop6")
+        hop = t.addr if t is not None and t.enabled else None
+        if not hop:
+            return False
+        for h in (self.path or {}).get("v6") or []:
+            if isinstance(h, dict) and h.get("ip") == hop:
+                return h.get("ttl") == 2
+        return False
+
     def modem_name(self) -> str:
         """The gateway's name from its status pages (XB7, XB8, ...); "XB7" until it is known."""
         d = self.latest("docsis") or {}

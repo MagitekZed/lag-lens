@@ -290,6 +290,39 @@ class ComcastTextTests(unittest.TestCase):
         self.assertGreaterEqual(int(cols[7].rstrip("%")), 90)
         self.assertRegex(text, r"Normal round trip \(session median\): gateway [\d.]+ ms, Comcast hop [\d.]+ ms, internet [\d.]+ ms")
 
+    def test_the_comcast_gateway_measured_over_ipv6(self):
+        # an Xfinity gateway in router mode in front of the user's router, IPv6 passed through: the IPv6 gateway
+        # is the Comcast gateway itself, so its LAN side gets its own column between the router and the hop
+        s = self.s
+        st = s.state
+        st.host = {"hostname": "mac", "iface": "en7", "speed": 1000, "duplex": "full", "gateway": "192.168.0.1"}
+        st.add_target(Target(id=-1, key="isp_hop6", role="isp_hop", addr="2001:558:aaaa:cccc::3", family=6,
+                             kind=KIND_ICMP, label="isp_hop6", rate_hz=2.0))
+        st.path = dict(st.path, v4=[{"ttl": 1, "ip": None}, {"ttl": 2, "ip": "10.0.0.1"}, {"ttl": 3, "ip": "10.60.12.1"}],
+                       v6=[{"ttl": 1, "ip": "2001:db8:1:2::1"}, {"ttl": 2, "ip": "2001:558:aaaa:cccc::3"}])
+        self.assertTrue(st.gw6_is_modem())
+        s.stream(T0, T0 + 50, rtt=lambda k, t, base: base + 150.0 if k in BEYOND_GW and T0 + 42 <= t < T0 + 47 else base)
+        st.episodes.append(ep("ep-1", T0 + 42, 5, "docsis_access", direction="upstream"))
+        text = vm.comcast_text(s.ctx, now=T0 + 100, write=False)
+        self.assertIn("in router mode (double NAT)", text)
+        self.assertRegex(text, r"Normal round trip \(session median\): router [\d.]+ ms, Comcast gateway [\d.]+ ms, "
+                               r"Comcast hop ")
+        header = [ln for ln in text.splitlines() if ln.startswith("time ")][0]
+        self.assertIn("gw loss  modem ms   hop loss", header)
+        cols = [ln for ln in text.splitlines() if "docsis_access" in ln][0].split()
+        self.assertEqual(cols[4], "0%")  # time dur(2 tokens) class gw-loss modem-ms ...
+        p95, mx = (int(x) for x in cols[5].split("/"))
+        self.assertLess(mx, 10)  # the gateway stayed at its ~1 ms while everything past it rose
+        self.assertIn("the customer router and the Comcast gateway (its LAN side, pinged directly over IPv6: at worst "
+                      "%d ms) answered normally" % mx, text)
+        # IPv6 through the user's router (the Comcast hop two hops away): the IPv6 gateway is that router
+        st.path = dict(st.path, v6=[{"ttl": 1, "ip": "2001:db8:1:2::1"}, {"ttl": 2, "ip": "2001:db8:1::1"},
+                                    {"ttl": 3, "ip": "2001:558:aaaa:cccc::3"}])
+        self.assertFalse(st.gw6_is_modem())
+        text2 = vm.comcast_text(s.ctx, now=T0 + 100, write=False)
+        self.assertNotIn("modem ms", text2)
+        self.assertNotIn("Comcast gateway", text2)
+
     def test_ipv6_evidence_lines_and_an_ipv6_only_comcast_hop(self):
         # an older episode (no raw samples left) is read back from its evidence lines, whose IPv6 labels contain
         # colons; on this line the first Comcast hop answers only over IPv6

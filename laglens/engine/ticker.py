@@ -32,6 +32,7 @@ import math
 import time
 from typing import Any, Callable, Iterable, List, Optional
 
+from laglens.engine import classify as classifymod
 from laglens.engine import health as healthmod
 from laglens.engine import rollup as rollupmod
 from laglens.engine import verdict as verdictmod
@@ -83,6 +84,12 @@ TROUBLE_PHRASES = {
     "cdn": "CDN slow",
     "loadtest": "load test",
     "unknown": "trouble on the path",
+}
+#: The phrases above for an open episode that has only slowed down so far (no packets lost).
+DELAY_PHRASES = {
+    "docsis_access": "delay past your gateway (cable line)",
+    "comcast_network": "delay in Comcast's network",
+    "internet": "delay on the internet side",
 }
 RECENT_PHRASES = {
     "docsis_access": "Comcast hop", "comcast_network": "Comcast network", "xb7_gateway": "XB7 gateway",
@@ -263,7 +270,14 @@ class Ticker:
             status, pill = STATUS_GAP, "Monitor paused/resumed"
         elif open_ep is not None:
             status = STATUS_TROUBLE
-            pill = "Trouble now: %s" % st.gw_text(TROUBLE_PHRASES.get(open_ep.cls, TROUBLE_PHRASES["unknown"]))
+            phrase = TROUBLE_PHRASES.get(open_ep.cls, TROUBLE_PHRASES["unknown"])
+            if open_ep.cls in DELAY_PHRASES:
+                members = set(open_ep.events)
+                with st.lock:
+                    lost = any(e.id in members and e.type in classifymod.LOSS_TYPES for e in st.events)
+                if not lost:
+                    phrase = DELAY_PHRASES[open_ep.cls]
+            pill = "Trouble now: %s" % st.gw_text(phrase)
         elif recent is not None:
             ago = max(0, int((now - (recent.t1 or now)) // 60))
             status = STATUS_RECENT
@@ -345,4 +359,4 @@ class Ticker:
 
 
 __all__ = ["Ticker", "VERDICT_INTERVAL_S", "HEALTH_INTERVAL_S", "RECENT_S", "GAP_LATE_S", "GAP_SHOW_S",
-           "TROUBLE_PHRASES", "RECENT_PHRASES", "CHOICE_REASONS"]
+           "TROUBLE_PHRASES", "DELAY_PHRASES", "RECENT_PHRASES", "CHOICE_REASONS"]

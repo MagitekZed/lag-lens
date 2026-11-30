@@ -53,6 +53,16 @@ class PipelineTests(unittest.TestCase):
         self.assertIsNotNone(s.state.w5m.get(s.ids["gw4"]))
         self.assertIsNotNone(s.state.health["now"])
 
+    def test_trouble_pill_says_delay_when_no_packets_were_lost(self):
+        s, tk = self.s, self.tk
+        pills = []
+        run_episode(s, tk.tick, baseline_s=40, slow_keys=BEYOND_GW, slow_ms=150.0, fault_s=6, quiet_s=25,
+                    per_second=lambda t: pills.append(s.state.pill))
+        trouble = [p for p in pills if p.startswith("Trouble now: ")]
+        self.assertTrue(trouble, pills)
+        self.assertTrue(all("packets lost" not in p for p in trouble), trouble)
+        self.assertTrue(any(p in ("Trouble now: %s" % v for v in tm.DELAY_PHRASES.values()) for p in trouble), trouble)
+
     def test_status_pill_vocabulary_through_an_episode(self):
         s, tk = self.s, self.tk
         seen = {}

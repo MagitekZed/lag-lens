@@ -25,7 +25,7 @@ from helpers_detection import (  # noqa: E402
 )
 from laglens.engine import classify as cm  # noqa: E402
 from laglens.engine.detector import Detector  # noqa: E402
-from laglens.state import Episode  # noqa: E402
+from laglens.state import KIND_ICMP, Episode, Target  # noqa: E402
 
 
 def local_at(hour: int, base: float = T0) -> float:
@@ -229,6 +229,18 @@ class RuleFixtureTests(ClassifyBase):
         f2 = cm.extract_features(Episode(id="ep-z", t0=g0, t1=g0 + 3, dur_s=3.0), s2.ctx, now=g0 + 23)
         self.assertFalse(f2.send_fail)
         self.assertNotIn("send_fail", f2.host_tags)
+
+    def test_comcast_gateway_line_when_the_ipv6_gateway_is_the_modem(self):
+        st = self.s.state
+        st.host = dict(st.host, gateway="192.168.0.1")
+        st.add_target(Target(id=-1, key="isp_hop6", role="isp_hop", addr="2001:558:aaaa:cccc::3", family=6,
+                             kind=KIND_ICMP, label="isp_hop6", rate_hz=2.0))
+        st.path = dict(st.path, v4=[{"ttl": 2, "ip": "10.0.0.1"}], v6=[{"ttl": 2, "ip": "2001:558:aaaa:cccc::3"}])
+        ep = self.episode(lost_keys=BEYOND_GW, fault_s=4)
+        gw = [i for i, ln in enumerate(ep.evidence) if ln.startswith("gateway 10.0.0.1:")]
+        self.assertEqual(len(gw), 1, ep.evidence)
+        self.assertTrue(ep.evidence[gw[0] + 1].startswith("Comcast gateway (its LAN side, IPv6): 0% loss"), ep.evidence)
+        self.assertFalse(any(ln.startswith("IPv6 gateway") for ln in ep.evidence))
 
     def test_5_xbox_lan(self):
         ep = self.episode(lost_keys=["xbox"], fault_s=4)

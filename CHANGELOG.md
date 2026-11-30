@@ -3,6 +3,22 @@
 All notable changes to Lag Lens are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/) and versions follow SemVer.
 
+## [1.0.29] - 2026-11-29
+
+### Fixed
+- The status pill said "packets lost past your gateway (cable line)" (and "packets lost in Comcast's network" /
+  "on the internet side") for an episode that had only slowed down. It now says "delay past your gateway
+  (cable line)" until packets are actually lost.
+- The Tell-Comcast request asked for the node utilization 19:00–23:00 whatever the episodes' times; it now asks
+  for it at the times listed.
+
+### Added
+- With the Xfinity gateway in router mode and your router passing IPv6 through, the IPv6 gateway Lag Lens pings
+  is the Comcast gateway itself, the one box between your router and the first Comcast hop. It now counts as
+  evidence: every episode lists "Comcast gateway (its LAN side, IPv6)" after your router, and the Tell-Comcast
+  block adds its normal round trip, a "modem ms" column (worst 5 % / worst reply per episode) and says the
+  gateway answered normally ("at worst 13 ms") while the first Comcast hop slowed down.
+
 ## [1.0.28] - 2026-11-29
 
 ### Fixed

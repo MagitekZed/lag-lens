@@ -95,6 +95,10 @@ def floor_for(role: str, mad: Optional[float] = None) -> float:
     return base
 
 
+#: the IPv6 gateway when it is the modem (see :meth:`State.gw6_is_modem`)
+MODEM_LABEL = "Comcast gateway (its LAN side, IPv6)"
+
+
 def label_of(t: Target) -> str:
     """Human label used in evidence strings."""
     addr = t.addr or "?"
@@ -377,15 +381,16 @@ class TargetView:
     def known(self) -> bool:
         return self.sent > 0
 
-    def describe(self) -> str:
+    def describe(self, label: Optional[str] = None) -> str:
         """``gateway 10.0.0.1: 0% loss, +1 ms``."""
         lp = self.loss_pct
+        label = label or label_of(self.target)
         if not self.known:
-            return "%s: no samples" % label_of(self.target)
+            return "%s: no samples" % label
         if self.p95 is None:
-            out = "%s: %s loss, no replies" % (label_of(self.target), _fmt_pct(lp))
+            out = "%s: %s loss, no replies" % (label, _fmt_pct(lp))
         else:
-            out = "%s: %s loss, %s" % (label_of(self.target), _fmt_pct(lp), _fmt_ms(self.d_p95))
+            out = "%s: %s loss, %s" % (label, _fmt_pct(lp), _fmt_ms(self.d_p95))
             if self.max is not None:
                 out += " (p95 %d ms, max %d ms)" % (int(round(self.p95)), int(round(self.max)))
         if self.err:
@@ -411,6 +416,7 @@ class Features:
         self.link_event = False
         self.link_down = False  # this computer's link had no carrier (detector link_down span)
         self.send_fail = False  # this computer refused its own sends to the router and past it (see extract_features)
+        self.gw6_modem = False  # the IPv6 gateway is the modem itself (router mode, IPv6 passed through)
         self.loadtest = False
         self.xbox_state = "unknown"
         self.xbox_link_mbps: Optional[int] = None
@@ -710,6 +716,7 @@ def extract_features(ep: Episode, ctx: Any, now: Optional[float] = None) -> Feat
     # block instead.
     f.send_fail = (any(v.err for v in f.views.values() if v.target.role == "gateway")
                    and any(v.err for v in f.views.values() if v.target.role not in LAN_ROLES))
+    f.gw6_modem = bool(getattr(state, "gw6_is_modem", lambda: False)())
 
     # ---- host exoneration (§7.3)
     cover = 0.0
@@ -1485,12 +1492,17 @@ INFO_CLASSES = frozenset({"xb7_cpu", "hop_rate_limit"})
 def common_evidence(f: Features) -> List[str]:
     """The per-target lines, locus, direction, DOCSIS and traffic lines every episode gets."""
     out: List[str] = []
+    modem = f.views.get("gw6") if f.gw6_modem else None
     for key in LADDER_KEYS:
         v = f.views.get(key)
         if v is not None and v.known:
             out.append(v.describe())
+        if key == "gw4" and modem is not None and modem.known:
+            # between your router and the first Comcast hop: the Comcast gateway answering normally puts the
+            # trouble past it (its cable line or beyond)
+            out.append(modem.describe(MODEM_LABEL))
     for v in f.views.values():
-        if v.affected and v.target.key not in LADDER_KEYS and v.known:
+        if v.affected and v.target.key not in LADDER_KEYS and v is not modem and v.known:
             out.append(v.describe())
     if f.matrix.get("sentence"):
         out.append(f.matrix["sentence"])
@@ -1605,7 +1617,7 @@ def _apply(ep: Episode, f: Features, ctx: Any) -> None:
             log.exception("matrix accumulation failed")
 
 
-__all__ = ["LADDER", "LADDER_KEYS", "COMCAST_HOP_KEYS", "DEPTH", "INTERNET_KEYS", "HOST_TAG_TYPES", "SYMPTOM_TYPES", "INFO_CLASSES",
+__all__ = ["LADDER", "LADDER_KEYS", "COMCAST_HOP_KEYS", "MODEM_LABEL", "DEPTH", "INTERNET_KEYS", "HOST_TAG_TYPES", "SYMPTOM_TYPES", "INFO_CLASSES",
            "compute_matrix", "accumulate_matrix", "slot_sets", "matrix_from_sets", "locus_sentence", "ladder_targets",
            "extract_features",
            "Features", "TargetView", "RuleResult", "RULES", "classify", "confidence_band", "floor_for", "label_of",

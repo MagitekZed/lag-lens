@@ -18,7 +18,7 @@ import re
 import time
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-from laglens.engine.classify import COMCAST_HOP_KEYS, confidence_band, label_of
+from laglens.engine.classify import COMCAST_HOP_KEYS, MODEM_LABEL, confidence_band, label_of
 from laglens.engine.rollup import percentile
 from laglens.state import Episode, State
 
@@ -667,11 +667,12 @@ def _delay_for(state: State, ep: Episode, key: str, now: float) -> Optional[Tupl
     if rl:
         p95s = sorted(r.p95 if r.p95 is not None else r.max for r in rl)
         return percentile(p95s, 95) or p95s[-1], max(r.max for r in rl)
-    label = label_of(t) + ":"
+    labels = [label_of(t) + ":"] + ([MODEM_LABEL + ":"] if key == "gw6" else [])
     for line in ep.evidence:
-        if line.startswith(label):
-            m = _EVIDENCE_DELAY_RX.search(line[len(label):])
-            return (float(m.group(1)), float(m.group(2))) if m else None
+        for label in labels:
+            if line.startswith(label):
+                m = _EVIDENCE_DELAY_RX.search(line[len(label):])
+                return (float(m.group(1)), float(m.group(2))) if m else None
     return None
 
 
@@ -770,16 +771,24 @@ def comcast_text(ctx: Any, now: Optional[float] = None, episodes: Optional[List[
         if left_out:
             lines.append("(%d other episode%s left out: this home's equipment, a single far-away destination, or unclear)"
                          % (left_out, "" if left_out == 1 else "s"))
-        norm = [(name, _normal_ms(state, keys)) for name, keys in (
-            ("gateway" if is_modem else "router", ("gw4",)), ("Comcast hop", COMCAST_HOP_KEYS), ("internet", INET_KEYS))]
+        # the modem in router mode with IPv6 passed through: pinging the IPv6 gateway measures the Comcast
+        # gateway's LAN side directly, the one box between the customer router and the first Comcast hop
+        modem6 = not is_modem and state.gw6_is_modem()
+        norm_keys = [("gateway" if is_modem else "router", ("gw4",))]
+        if modem6:
+            norm_keys.append(("Comcast gateway", ("gw6",)))
+        norm_keys += [("Comcast hop", COMCAST_HOP_KEYS), ("internet", INET_KEYS)]
+        norm = [(name, _normal_ms(state, keys)) for name, keys in norm_keys]
         if any(v is not None for _n, v in norm):
             lines.append("Normal round trip (session median): %s" % ", ".join(
                 "%s %s" % (n, "n/a" if v is None else "%.0f ms" % v if v >= 10 else "%.1f ms" % v) for n, v in norm))
         lines.append("Delay columns: round trip in ms during the episode, p95/max (the worst 5% of replies / the worst one).")
-        lines.append("%-9s %-8s %-26s %-8s %-9s %-14s %-9s %-14s %-10s %s" % (
-            "time", "dur", "class", "gw loss", "hop loss", "hop ms", "inet loss", "inet ms", "direction", "DOCSIS"))
+        row_fmt = "%-9s %-8s %-26s %-8s " + ("%-10s " if modem6 else "") + "%-9s %-14s %-9s %-14s %-10s %s"
+        lines.append(row_fmt % tuple(["time", "dur", "class", "gw loss"] + (["modem ms"] if modem6 else [])
+                                     + ["hop loss", "hop ms", "inet loss", "inet ms", "direction", "DOCSIS"]))
         total_s = 0.0
         hop_peak = 0.0
+        modem_peak: Optional[float] = None
         any_loss = False  # did any relevant episode lose packets past the gateway (vs. latency only)?
         for e in relevant[-200:]:
             t1 = e.t1 if e.t1 is not None else now
@@ -798,12 +807,16 @@ def comcast_text(ctx: Any, now: Optional[float] = None, episodes: Optional[List[
             if hop_d is not None:
                 hop_peak = max(hop_peak, hop_d[1])
             cls = e.cls + ("/" + e.subclass if e.subclass else "")
-            lines.append("%-9s %-8s %-26s %-8s %-9s %-14s %-9s %-14s %-10s %s" % (
-                local_hms(e.t0), fmt_seconds(dur), cls[:26],
-                "n/a" if gw_loss is None else "%d%%" % int(round(gw_loss)),
-                "n/a" if hop_loss is None else "%d%%" % int(round(hop_loss)), _fmt_delay(hop_d),
-                "n/a" if inet_loss is None else "%d%%" % int(round(inet_loss)), _fmt_delay(inet_d),
-                e.direction or "n/a", _docsis_corr(e)))
+            vals = [local_hms(e.t0), fmt_seconds(dur), cls[:26], "n/a" if gw_loss is None else "%d%%" % int(round(gw_loss))]
+            if modem6:
+                modem_d = _delay_for(state, e, "gw6", now)
+                if modem_d is not None:
+                    modem_peak = max(modem_peak or 0.0, modem_d[1])
+                vals.append(_fmt_delay(modem_d))
+            vals += ["n/a" if hop_loss is None else "%d%%" % int(round(hop_loss)), _fmt_delay(hop_d),
+                     "n/a" if inet_loss is None else "%d%%" % int(round(inet_loss)), _fmt_delay(inet_d),
+                     e.direction or "n/a", _docsis_corr(e)]
+            lines.append(row_fmt % tuple(vals))
         lines.append("")
         with state.lock:
             events = list(state.events)
@@ -834,16 +847,19 @@ def comcast_text(ctx: Any, now: Optional[float] = None, episodes: Optional[List[
                     else "slowed down at the same moments (latency rose, no packets were lost)")
             up = sum(1 for e in relevant if e.direction == "upstream")
             direction = (" The extra delay was in the upload direction in %d of them." % up) if up * 2 > len(relevant) else ""
-            hop_norm = norm[1][1]
+            hop_norm = dict(norm).get("Comcast hop")
             peak = ""
             if hop_peak:
                 peak = " The first Comcast hop reached %d ms%s." % (
                     int(round(hop_peak)), " (normally %.0f ms)" % hop_norm if hop_norm else "")
             lines.append("Request: in these %d episode%s (%s in total) the %s answered normally while the first Comcast hop "
                          "and the internet targets %s.%s%s Please check the upstream SNR/power at "
-                         "the CMTS for this modem, its T3 timeouts and the node utilization 19:00–23:00." % (
+                         "the CMTS for this modem, its T3 timeouts and the node utilization at the times above." % (
                              len(relevant), "" if len(relevant) == 1 else "s", fmt_seconds(total_s),
-                             "gateway" if is_modem else "customer router and the modem", what, peak, direction))
+                             "gateway" if is_modem else
+                             ("customer router and the Comcast gateway (its LAN side, pinged directly over IPv6: at "
+                              "worst %d ms)" % int(round(modem_peak))) if modem6 and modem_peak is not None else
+                             "customer router and the modem", what, peak, direction))
         else:
             lines.append("Request: no Comcast-side episode recorded yet; keep this file for reference.")
         text = "\n".join(lines) + "\n"
