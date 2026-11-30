@@ -3,6 +3,14 @@
 All notable changes to Lag Lens are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/) and versions follow SemVer.
 
+## [1.0.30] - 2026-11-29
+
+### Fixed
+- Rebuilding the report of a session longer than about two hours (`--report`) filled the Tell-Comcast columns
+  of its early episodes from their stored evidence lines instead of the samples (the replayed buffers keep only
+  the last minutes and hours), so a column those lines lack (the Comcast gateway's "modem ms") read "n/a". The
+  rebuild now reads the raw samples it already keeps around every episode.
+
 ## [1.0.29] - 2026-11-29
 
 ### Fixed

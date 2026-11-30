@@ -652,6 +652,25 @@ class UnitTests(unittest.TestCase):
         open_ep = B.slice_windows([{"id": "ep-o", "t0": 1000.0, "t1": None}], [], now=1030.0)[0]
         self.assertEqual(open_ep.to_ms, 1120_000)
 
+    def test_slices_back_the_raw_window_where_the_ring_has_rolled_over(self):
+        # a long session's early episodes: the rebuilt ring holds only the last minutes, the slices keep them
+        w1 = B.SliceWindow("a", 10.0, 10.0, 20.0)
+        w2 = B.SliceWindow("b", 15.0, 15.0, 25.0)  # overlaps w1: shared rows are counted once
+        w1.rows = [[12_000, 0, 0, 0, 3_000], [16_000, 0, 0, 0, 4_000], [17_000, 1, 0, 1, -1]]
+        w2.rows = [[16_000, 0, 0, 0, 4_000], [24_000, 0, 0, 0, 5_000]]
+        arch = B.archive_from_slices([w2, w1])
+        self.assertEqual([s.ts_ms for s in arch[0]], [12_000, 16_000, 24_000])
+        self.assertTrue(arch[1][0].lost)
+        st = State(t0=0.0, session_id="x")
+        st.add_target(Target(id=0, key="gw6", role="gateway", addr="fe80::1", family=6, kind="icmp", label="gw6"))
+        st.add_sample(Sample(ts_ms=20_000, target_id=0, kind=0, flags=0, seq=1, value=9_000))  # the ring starts here
+        st.raw_archive = arch
+        self.assertEqual([s.ts_ms for s in st.raw_window(0, 10.0, 30.0)], [12_000, 16_000, 20_000])  # no doubles
+        self.assertEqual([s.ts_ms for s in st.raw_window(0, 13.0, 17.0)], [16_000])
+        self.assertEqual([s.ts_ms for s in st.raw_window(0, 20.0, 30.0)], [20_000])  # the ring covers it
+        st.raw_archive = {}
+        self.assertEqual([s.ts_ms for s in st.raw_window(0, 10.0, 30.0)], [20_000])
+
     def test_series_local_from_file_rows_and_thinning(self):
         st = State(t0=1000.0, session_id="x")
         st.add_target(Target(id=0, key="gw4", role="gateway", addr="10.0.0.1", family=4, kind="icmp", label="gw"))

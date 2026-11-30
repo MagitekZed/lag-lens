@@ -23,6 +23,7 @@ rounded *down* to the 5 s grid, so the 20 slots of a wall-aligned 5 s window
 start exactly at the window's ``t`` (SPEC_FULL §6.3) and slot 0 starts at
 most 5 s before the session ``t0``.
 """
+import bisect
 import threading
 import time
 import urllib.parse
@@ -432,6 +433,9 @@ class State:
         self.by_key: Dict[str, Target] = {}
 
         self._raw: Dict[int, Deque[Sample]] = {}
+        #: offline rebuilds only: older raw samples (per target, oldest first) for the times the ring no longer
+        #: covers, e.g. the slices around a long session's early episodes
+        self.raw_archive: Dict[int, List[Sample]] = {}
         self._acc: Dict[int, Dict[int, SecondAcc]] = {}  # second -> target id -> acc
         self._r1: Dict[int, Deque[Rollup]] = {}
         self._r5: Dict[int, Deque[Rollup]] = {}
@@ -708,16 +712,24 @@ class State:
         hi = int(t_to * 1000)
         with self.lock:
             ring = self._raw.get(target_id)
-            if not ring:
-                return []
+            arch = self.raw_archive.get(target_id) if self.raw_archive else None
             out: List[Sample] = []
-            for s in reversed(ring):
+            for s in reversed(ring or ()):
                 if s.ts_ms >= hi:
                     continue
                 if s.ts_ms < lo:
                     break
                 out.append(s)
+            start = ring[0].ts_ms if ring else None
         out.reverse()
+        if arch and (start is None or lo < start):
+            cut = hi if start is None else min(hi, start)
+            i = bisect.bisect_left([s.ts_ms for s in arch], lo)
+            old: List[Sample] = []
+            while i < len(arch) and arch[i].ts_ms < cut:
+                old.append(arch[i])
+                i += 1
+            out = old + out
         return out
 
     def raw_all(self, t_from: float, t_to: float, target_ids: Optional[Iterable[int]] = None) -> List[Sample]:

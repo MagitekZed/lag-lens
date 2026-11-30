@@ -787,6 +787,25 @@ def slice_windows(episodes: Sequence[dict], marks: Sequence[dict], now: float, l
     return wins[:limit]
 
 
+def archive_from_slices(windows: Sequence[SliceWindow]) -> Dict[int, List[Sample]]:
+    """The slices' rows as per-target samples, oldest first (overlapping windows counted once).
+
+    The replayed raw ring keeps only the last minutes and the 1 s rollups the last hours, so a long session's
+    early episodes would otherwise fall back to their stored evidence lines in the Tell-Comcast columns;
+    :meth:`State.raw_window` reads these instead (``state.raw_archive``)."""
+    seen: Dict[Tuple[int, int, int], Sample] = {}
+    for w in windows:
+        for ts, tid, kind, flags, value in w.rows:
+            seen.setdefault((int(tid), int(ts), int(kind)),
+                            Sample(ts_ms=int(ts), target_id=int(tid), kind=int(kind), flags=int(flags), seq=0, value=int(value)))
+    out: Dict[int, List[Sample]] = {}
+    for s in seen.values():
+        out.setdefault(s.target_id, []).append(s)
+    for v in out.values():
+        v.sort(key=lambda s: s.ts_ms)
+    return out
+
+
 def collect_slices(rows: Iterable[Sequence[int]], windows: Sequence[SliceWindow], per_slice: int = RAW_ROWS_PER_SLICE) -> None:
     """Single pass over time-ordered sample rows; fills ``w.rows`` as ``[ts_ms,id,kind,flags,value]``.
 
@@ -1652,6 +1671,7 @@ def rebuild(session_dir: Any, cfg: Optional[dict] = None, root: Optional[Path] =
 
     windows = slice_windows(episodes, marks, t_end)
     replayed = replay_samples(state, sdir, windows, cfg)
+    state.raw_archive = archive_from_slices(windows)
     raw_slices: Dict[str, dict] = {}
     budget = RAW_ROWS_BUDGET
     for w in windows:
