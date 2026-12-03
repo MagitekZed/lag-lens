@@ -566,6 +566,27 @@ class UpstreamAttributionTests(unittest.TestCase):
         ep = self.run_one(igd={"tx_mbps": 22.0, "rx_mbps": None, "trusted": True, "uptime_s": 1000, "t": T0})
         self.assertEqual((ep.cls, ep.subclass), ("upload_saturation", "by_other_device"))
 
+    def test_a_latest_reading_does_not_describe_an_episode_closed_long_ago(self):
+        # a re-classification minutes later (or an offline rebuild seeded with the session's last reading) must not
+        # pin that reading on the episode
+        ep = self.run_one(igd={"tx_mbps": 0.4, "rx_mbps": None, "trusted": True, "uptime_s": 1000, "t": T0})
+        s = Session(cfg=make_cfg(warmup_s=30))
+        self.addCleanup(s.close)
+        s.state.set_latest("igd", {"tx_mbps": 45.0, "rx_mbps": None, "trusted": True, "uptime_s": 1000, "t": T0})
+        self.assertEqual(cm.extract_features(ep, s.ctx, now=ep.t1 + 5).wan_tx_max, 45.0)
+        self.assertIsNone(cm.extract_features(ep, s.ctx, now=ep.t1 + 300).wan_tx_max)
+
+    def test_upload_is_read_at_the_worst_delay_not_anywhere_in_the_episode(self):
+        rows = [(100.0, {"tx_mbps": 0.3}), (105.0, {"tx_mbps": 0.6}), (130.0, {"tx_mbps": 45.5}), (135.0, {"tx_mbps": 0.1})]
+        self.assertEqual(cm._at_peaks(rows, [103.0, 106.5], "tx_mbps", 45.5), (0.6, True))
+        self.assertEqual(cm._at_peaks(rows, [], "tx_mbps", 45.5), (45.5, False))
+        self.assertEqual(cm._at_peaks(rows, [400.0], "tx_mbps", 45.5), (45.5, False))
+        self.assertEqual(cm._at_peaks(rows, [131.0], "tx_mbps", 45.5), (45.5, True))
+        note = cm._burst_note(0.6, 45.5, 40.0)
+        self.assertIn("brief 45.5 Mb/s burst elsewhere in the episode", note)
+        self.assertEqual(cm._burst_note(0.6, 2.0, 40.0), "")
+        self.assertEqual(cm._burst_note(30.0, 35.0, 40.0), "")
+
     def test_ipv6_comcast_hop_stands_in_when_the_ipv4_hop_is_not_probed(self):
         from helpers_detection import LADDER as L
         keys = [row[0] for row in L if row[0] != "isp_hop4"] + ["isp_hop6"]

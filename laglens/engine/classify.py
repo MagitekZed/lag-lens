@@ -82,6 +82,8 @@ CLEAN_LOSS_PCT = 2.0
 BASELINE_QUIET_MIN_S = 30.0
 AFFECTED_LOSS_PCT = 10.0
 MAX_MATRIX_SLOTS = 2400  # 10 min
+LATEST_FRESH_S = 30.0  # the latest reading still describes an episode closed this recently (10 s close + finalise)
+PEAK_MARGIN_MS = 20.0  # a worst-delay reply sits this far above the target's quiet p95
 
 
 # ---------------------------------------------------------------------------
@@ -427,10 +429,19 @@ class Features:
         self.docsis_flags: List[str] = []
         self.docsis_uncorr: Optional[int] = None
         self.docsis_uncorr_ch: Optional[str] = None
+        #: household / this-host upload at the worst-delay moments (the episode max when no peak is known)
         self.wan_tx: Optional[float] = None
         self.wan_rx: Optional[float] = None
         self.wan_trusted = False
         self.host_tx: Optional[float] = None
+        #: the highest upload anywhere in the episode window (a brief burst away from the delay peaks)
+        self.wan_tx_max: Optional[float] = None
+        self.host_tx_max: Optional[float] = None
+        #: unix s of the samples where the delay past the gateway peaked
+        self.peak_ts: List[float] = []
+        #: wan_tx / host_tx come from counter rows next to those peaks (not the episode-max fallback)
+        self.wan_at_peak = False
+        self.host_at_peak = False
         self.up_mbps = 25.0
         self.matrix: dict = {}
         self.reset_events: List[Event] = []
@@ -644,6 +655,57 @@ def _rows_in(state: State, kind: str, t_from: float, t_to: float) -> List[dict]:
     return out
 
 
+def _rows_in_t(state: State, kind: str, t_from: float, t_to: float) -> List[Tuple[float, dict]]:
+    """Like :func:`_rows_in`, keeping each row's 5 s window start."""
+    out = []
+    for r in state.rows5(kind, t_from, t_to):
+        inner = r.get(kind)
+        if isinstance(inner, dict):
+            out.append((float(r.get("t", 0) or 0), inner))
+    return out
+
+
+def _peak_moments(f: "Features", far_samples: Dict[int, Sequence[Sample]]) -> List[float]:
+    """Unix s of the replies where an affected target past the gateway was at its worst.
+
+    A reply counts when it is at least half the target's episode maximum and
+    20 ms above its quiet p95, so a flat target contributes nothing.
+    """
+    out: List[float] = []
+    for tid, samples in far_samples.items():
+        view = f.by_id.get(tid)
+        if view is None or not view.affected or view.max is None:
+            continue
+        thr = max(0.5 * view.max, (view.base_p95 or view.p50 or 0.0) + PEAK_MARGIN_MS)
+        for s in samples:
+            if s.flags & (F_LOST | F_LATE | F_ERROR):
+                continue
+            if s.value / 1000.0 >= thr:
+                out.append(s.ts_ms / 1000.0)
+    return sorted(out)
+
+
+def _at_peaks(rows: Sequence[Tuple[float, dict]], peaks: Sequence[float], key: str,
+              fallback: Optional[float]) -> Tuple[Optional[float], bool]:
+    """``(highest key among rows within one 5 s window of a peak moment, True)``.
+
+    ``(fallback, False)`` (the episode maximum) when no peak is known or no row
+    sits near one: a loss-only episode has no delay peak to line the upload up with.
+    """
+    if not peaks:
+        return fallback, False
+    near = [r for t, r in rows if any(t - 5 <= p <= t + 10 for p in peaks)]
+    best = _max_of(near, key)
+    return (best, True) if best is not None else (fallback, False)
+
+
+def _burst_note(at_peak: Optional[float], top: Optional[float], up_mbps: float) -> str:
+    """``"; a brief 45.5 Mb/s burst elsewhere in the episode"`` when the window max dwarfs the peak-time value."""
+    if at_peak is None or top is None or top < 0.3 * up_mbps or top - at_peak < 0.2 * up_mbps:
+        return ""
+    return "; a brief %.1f Mb/s burst elsewhere in the episode, away from the delay peaks" % top
+
+
 def _max_of(rows: Iterable[dict], key: str) -> Optional[float]:
     best: Optional[float] = None
     for r in rows:
@@ -681,6 +743,7 @@ def extract_features(ep: Episode, ctx: Any, now: Optional[float] = None) -> Feat
 
     # ---- per-target views
     saw_loadtest_samples = False
+    far_samples: Dict[int, Sequence[Sample]] = {}
     for t in targets:
         if not t.enabled and t.id not in ep.targets:
             continue
@@ -696,6 +759,8 @@ def extract_features(ep: Episode, ctx: Any, now: Optional[float] = None) -> Feat
             saw_loadtest_samples = True
         f.views[t.key] = view
         f.by_id[t.id] = view
+        if t.kind == "icmp" and t.role in ("isp_hop", "mid_hop", "anycast"):
+            far_samples[t.id] = samples
     for e in f.events:
         if e.target is None:
             continue
@@ -810,23 +875,32 @@ def extract_features(ep: Episode, ctx: Any, now: Optional[float] = None) -> Feat
     f.v6_events = [e for e in all_events if e.type in V6_HEALTH_TYPES and abs(e.t0 - f.t0) <= 300]
 
     # ---- WAN / host transmit
-    wan_rows = _rows_in(state, "wan", f.t0 - 5, f.t1 + 5)
-    trusted_rows = [r for r in wan_rows if r.get("trusted")]
+    # The "latest" readings describe the moment of classification: they belong
+    # to the episode only while it is open (or just closed), never to a
+    # re-classification minutes later or to an offline rebuild.
+    live = ep.t1 is None or now - f.t1 <= LATEST_FRESH_S
+    if not live:
+        igd_latest, wan_latest, iface_latest = {}, {}, {}
+    f.peak_ts = _peak_moments(f, far_samples)
+    wan_rows = _rows_in_t(state, "wan", f.t0 - 5, f.t1 + 5)
+    trusted_rows = [(t, r) for t, r in wan_rows if r.get("trusted")]
     f.wan_trusted = bool(igd_latest.get("trusted")) or bool(wan_latest.get("trusted")) or bool(trusted_rows)
-    tx_candidates = [r for r in (trusted_rows or [])]
+    tx_candidates = list(trusted_rows)
     if igd_latest.get("trusted"):
-        tx_candidates.append(igd_latest)
+        tx_candidates.append((now, igd_latest))
     if wan_latest.get("trusted"):
-        tx_candidates.append(wan_latest)
+        tx_candidates.append((now, wan_latest))
     if not tx_candidates:
         # untrusted counters are still shown as evidence; only `wan_trusted` lets them prove anything
-        tx_candidates = list(wan_rows) + [r for r in (igd_latest, wan_latest) if r]
-    f.wan_tx = _max_of(tx_candidates, "tx_mbps")
-    f.wan_rx = _max_of(tx_candidates, "rx_mbps")
-    iface_rows = _rows_in(state, "iface", f.t0 - 5, f.t1 + 5)
+        tx_candidates = list(wan_rows) + [(now, r) for r in (igd_latest, wan_latest) if r]
+    f.wan_tx_max = _max_of((r for _, r in tx_candidates), "tx_mbps")
+    f.wan_rx = _max_of((r for _, r in tx_candidates), "rx_mbps")
+    f.wan_tx, f.wan_at_peak = _at_peaks(tx_candidates, f.peak_ts, "tx_mbps", f.wan_tx_max)
+    iface_rows = _rows_in_t(state, "iface", f.t0 - 5, f.t1 + 5)
     if iface_latest:
-        iface_rows.append(iface_latest)
-    f.host_tx = _max_of(iface_rows, "tx_mbps")
+        iface_rows.append((now, iface_latest))
+    f.host_tx_max = _max_of((r for _, r in iface_rows), "tx_mbps")
+    f.host_tx, f.host_at_peak = _at_peaks(iface_rows, f.peak_ts, "tx_mbps", f.host_tx_max)
     if ep.wan is None and (f.wan_tx is not None or f.wan_rx is not None):
         ep.wan = {"tx_mbps_max": f.wan_tx, "rx_mbps_max": f.wan_rx, "trusted": f.wan_trusted}
 
@@ -1259,8 +1333,9 @@ def rule_docsis_access(f: Features) -> RuleResult:
     elif (f.direction == "upstream" and f.wan_trusted and f.wan_tx is not None and f.wan_tx < 0.3 * f.up_mbps
           and all((v.loss_pct or 0.0) <= 2.0 for v in beyond)):
         r.subclass = "upstream"
-        r.evidence.append("delay in the upload direction while the household upload was low (%.1f of %.0f Mb/s, verified "
-                          "counter): Comcast's upstream" % (f.wan_tx, f.up_mbps))
+        r.evidence.append("delay in the upload direction while the household upload was low (%.1f of %.0f Mb/s%s, verified "
+                          "counter): Comcast's upstream"
+                          % (f.wan_tx, f.up_mbps, " at the worst delay" if f.wan_at_peak else ""))
     elif f.dur >= 120 and all(not v.has_loss for v in beyond) and f.evening:
         r.subclass = "congestion"
         r.evidence.append("sustained latency rise for %d s with little loss in the evening (congestion signature)" % int(f.dur))
@@ -1518,9 +1593,12 @@ def common_evidence(f: Features) -> List[str]:
     if f.docsis_uncorr is not None and f.docsis_uncorr > 0:
         out.append("uncorrectables +%d on DS ch %s during episode" % (f.docsis_uncorr, f.docsis_uncorr_ch or "?"))
     if f.wan_tx is not None:
-        out.append("WAN tx %.1f Mb/s of %.0f (%s)" % (f.wan_tx, f.up_mbps, "trusted" if f.wan_trusted else "untrusted"))
+        out.append("WAN tx %.1f Mb/s of %.0f%s (%s)%s" % (
+            f.wan_tx, f.up_mbps, " at the worst delay" if f.wan_at_peak else "", "trusted" if f.wan_trusted else "untrusted",
+            _burst_note(f.wan_tx, f.wan_tx_max, f.up_mbps)))
     if f.host_tx is not None:
-        out.append("host tx %.1f Mb/s" % f.host_tx)
+        out.append("host tx %.1f Mb/s%s%s" % (f.host_tx, " at the worst delay" if f.host_at_peak else "",
+                                             _burst_note(f.host_tx, f.host_tx_max, f.up_mbps)))
     if f.host_tags:
         out.append("host tags: %s" % ", ".join(f.host_tags))
     if f.xbox_state == "asleep":

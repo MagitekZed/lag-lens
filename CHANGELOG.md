@@ -3,6 +3,16 @@
 All notable changes to Lag Lens are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/) and versions follow SemVer.
 
+## [1.0.31] - 2026-12-02
+
+### Fixed
+- An episode's household-upload figure ("WAN tx", "host tx") was the highest reading anywhere in its window, so
+  a few-second upload burst well away from the delay made a Comcast-side slowdown look self-inflicted, and the
+  "household upload was low" test could miss it. The upload is now read at the moments the delay past the
+  gateway peaked; a much larger burst elsewhere in the episode is still shown, labelled as such.
+- A collector's latest reading was added to the upload figures whenever an episode was classified, even minutes
+  after it ended; it now counts only while the episode is open or just closed.
+
 ## [1.0.30] - 2026-11-29
 
 ### Fixed
